@@ -529,3 +529,78 @@ TEST_CASE("EECJetOverlapProducer: per-channel flags and veto columns, jets kept"
     CHECK(col(t, "vetoGammaJets", r) == (r == 1 ? 1 : 0));
   }
 }
+
+TEST_CASE("BackToBackSelector: highest-pt object, channel flag, veto flags", "[modules][b2b]") {
+  edm::test::TestProcessor::Config config{
+      kHeader +
+      "process.toTest = cms.EDProducer('BackToBackSelector', src = cms.InputTag('jets'), vetoFlags = "
+      "cms.InputTag('veto'), objects = cms.InputTag('objects'), flag = cms.InputTag('flag'), dPhiMin = "
+      "cms.double(2.8), asymmetryMax = cms.double(0.3))\nprocess.moduleToTest(process.toTest)\n"};
+  auto putJ = config.produces<EECJetCollection>("jets");
+  auto putV = config.produces<std::vector<bool>>("veto");
+  auto putO = config.produces<std::vector<reco::LeafCandidate>>("objects");
+  auto putF = config.produces<bool>("flag");
+  edm::test::TestProcessor tester(config);
+  // The pt-400 object at phi -2.9 is used (the pt-100 one at phi 0.2 is aligned with jet 0): jet 0 (pt 450, phi 0.2)
+  // has dphi 3.1 and asymmetry 50/850.
+  std::vector<reco::LeafCandidate> objs(2);
+  objs[0].setP4(reco::LeafCandidate::PolarLorentzVector(100, 0.0, 0.2, 0));
+  objs[1].setP4(reco::LeafCandidate::PolarLorentzVector(400, 0.0, -2.9, 91));
+  auto run = [&](std::vector<bool> veto, bool flag, std::vector<reco::LeafCandidate> o) {
+    auto ev = tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(jets())),
+                          std::make_pair(putV, std::make_unique<std::vector<bool>>(veto)),
+                          std::make_pair(putO, std::make_unique<std::vector<reco::LeafCandidate>>(o)),
+                          std::make_pair(putF, std::make_unique<bool>(flag)));
+    return std::make_pair(*ev.get<bool>(), *ev.get<std::vector<bool>>("jets"));
+  };
+  CHECK(run({false, false, false}, true, objs) == std::make_pair(true, std::vector<bool>{true, false, false}));
+  CHECK(run({false, false, false}, false, objs) == std::make_pair(false, std::vector<bool>{false, false, false}));
+  // Jet 0 vetoed: jet 1 (phi 2.8) is 0.58 from the object in phi.
+  CHECK(run({true, false, false}, true, objs) == std::make_pair(false, std::vector<bool>{false, false, false}));
+  CHECK(run({false, false, false}, true, {}) == std::make_pair(false, std::vector<bool>{false, false, false}));
+}
+
+TEST_CASE("EECJetMaskSelector and EECJetFlagTableProducer", "[modules][b2b]") {
+  {
+    edm::test::TestProcessor::Config config{
+        kHeader +
+        "process.toTest = cms.EDProducer('EECJetMaskSelector', src = cms.InputTag('jets'), masks = "
+        "cms.VInputTag('mmu', 'mee'), channels = cms.vstring('Zmumu', 'Zee'))\nprocess.moduleToTest(process.toTest)\n"};
+    auto putJ = config.produces<EECJetCollection>("jets");
+    auto putA = config.produces<std::vector<bool>>("mmu");
+    auto putB = config.produces<std::vector<bool>>("mee");
+    edm::test::TestProcessor tester(config);
+    auto ev = tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(jets())),
+                          std::make_pair(putA, std::make_unique<std::vector<bool>>(std::vector<bool>{false, true, false})),
+                          std::make_pair(putB, std::make_unique<std::vector<bool>>(std::vector<bool>{false, true, true})));
+    const auto& out = *ev.get<EECJetCollection>();
+    REQUIRE(out.size() == 2);
+    CHECK(out[0].srcIdx == 1);
+    CHECK(out[1].srcIdx == 4);
+    CHECK(out[1].pt == 120);
+    CHECK(*ev.get<std::vector<bool>>("Zmumu") == std::vector<bool>{true, false});
+    CHECK(*ev.get<std::vector<bool>>("Zee") == std::vector<bool>{true, true});
+    CHECK_THROWS(tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(jets())),
+                             std::make_pair(putA, std::make_unique<std::vector<bool>>(std::vector<bool>{true})),
+                             std::make_pair(putB, std::make_unique<std::vector<bool>>(std::vector<bool>(3, false)))));
+  }
+  edm::test::TestProcessor::Config config{
+      kHeader +
+      "process.toTest = cms.EDProducer('EECJetFlagTableProducer', src = cms.InputTag('jets'), flags = "
+      "cms.VInputTag('f'), columns = cms.vstring('b2bZmumu'), docs = cms.vstring('d'), name = cms.string('RecoJet'))"
+      "\nprocess.moduleToTest(process.toTest)\n"};
+  auto putJ = config.produces<EECJetCollection>("jets");
+  auto putF = config.produces<std::vector<bool>>("f");
+  edm::test::TestProcessor tester(config);
+  auto ev = tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(jets())),
+                        std::make_pair(putF, std::make_unique<std::vector<bool>>(std::vector<bool>{true, false, true})));
+  const auto& t = *ev.get<nanoaod::FlatTable>();
+  CHECK(t.name() == "RecoJet");
+  CHECK(t.extension());
+  REQUIRE(t.nRows() == 3);
+  CHECK(col(t, "b2bZmumu", 0) == 1);
+  CHECK(col(t, "b2bZmumu", 1) == 0);
+  CHECK(col(t, "b2bZmumu", 2) == 1);
+  CHECK_THROWS(tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(jets())),
+                           std::make_pair(putF, std::make_unique<std::vector<bool>>(std::vector<bool>{true}))));
+}

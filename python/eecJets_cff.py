@@ -104,7 +104,39 @@ def _translator(spec, src):
                           puppiValueMap=cms.InputTag(t['puppiValueMap']), dropAbsPdgIds=cms.vint32(*t['dropAbsPdgIds']))
 
 
-def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False, task=None):
+def backToBackFlag(label, channel):
+    """Label of the bool product: `channel` passes and has a back-to-back jet in the collection `label`."""
+    return label + 'BackToBack' + channel
+
+
+def _backToBack(process, task, jets, vetoes, b2b, vetoDR, tableName):
+    """Per channel of b2b ({channel: {flag, objects, dPhiMin, asymmetryMax}}), BackToBackSelector on `jets` with the
+    channel's veto flags; returns the label of the collection of the jets selected by any channel."""
+    missing = sorted(set(b2b) - set(vetoes))
+    if missing:
+        raise ValueError('%s: back-to-back channels %s need jet cleaning (veto flags)' % (jets, missing))
+    # Not a '*Table' label: its table describes the unselected jets and is not written.
+    overlap = _add(process, task, jets + 'Overlap',
+                   cms.EDProducer('EECJetOverlapProducer', src=cms.InputTag(jets), channels=cms.vstring(*b2b),
+                                  vetoSrcs=cms.VInputTag(*[vetoes[c] for c in b2b]), vetoDR=cms.double(vetoDR),
+                                  name=cms.string(tableName)))
+    for ch, b in b2b.items():
+        _add(process, task, backToBackFlag(jets, ch),
+             cms.EDProducer('BackToBackSelector', src=cms.InputTag(jets), vetoFlags=cms.InputTag(overlap, ch),
+                            objects=cms.InputTag(b['objects']), flag=cms.InputTag(b['flag']),
+                            dPhiMin=cms.double(b['dPhiMin']), asymmetryMax=cms.double(b['asymmetryMax'])))
+    out = _add(process, task, jets + 'B2B',
+               cms.EDProducer('EECJetMaskSelector', src=cms.InputTag(jets), channels=cms.vstring(*b2b),
+                              masks=cms.VInputTag(*[cms.InputTag(backToBackFlag(jets, c), 'jets') for c in b2b])))
+    _add(process, task, out + 'FlagTable',
+         cms.EDProducer('EECJetFlagTableProducer', src=cms.InputTag(out), name=cms.string(tableName),
+                        flags=cms.VInputTag(*[cms.InputTag(out, c) for c in b2b]),
+                        columns=cms.vstring(*['b2b' + c for c in b2b]),
+                        docs=cms.vstring(*['selected as the back-to-back jet of %s' % c for c in b2b])))
+    return out
+
+
+def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False, task=None, backToBack=None):
     """Adds the nominal chain and, in MC, one chain per spec['variations'] entry; returns
     {variationName: final label}, '' = nominal.
 
@@ -116,6 +148,8 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
     jets jerc {correctionFile, jesKey, jerScaleFactorKey,
     jerScaleFactorUncertaintyKey, jerResolutionKey, rho, genJets, jerSeedSalt} and variations {name: {type, ...}}.
     JER smearing (nominal) is applied to reco 'pat' jets in MC only.
+    backToBack {channel: {flag, objects, dPhiMin, asymmetryMax}}: only the jets selected by these channels'
+    BackToBackSelector (labels backToBackFlag(label, channel)) are kept, tabled and returned (nominal chain only).
     """
     if spec['level'] not in ('reco', 'gen') or spec['mode'] not in ('pat', 'recluster'):
         raise ValueError('%s: level must be reco|gen and mode pat|recluster' % label)
@@ -128,6 +162,8 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
             raise ValueError('%s variation %s: JES/JER need reco MiniAOD jets in MC' % (label, name))
     if canJERC and jerc is None:
         raise ValueError('%s: reco MiniAOD jets in MC need a jerc block' % label)
+    if backToBack and variations:
+        raise ValueError('%s: back-to-back selection with jet variations is not implemented' % label)
 
     if spec['table'].get('extraVariables') and not (spec['level'] == 'reco' and spec['mode'] == 'pat'):
         raise ValueError('%s: table extraVariables need reco MiniAOD (pat) jets' % label)
@@ -143,6 +179,8 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
         c = _add(process, task, label + name + 'Const', _constSelector(start, cc))
         out = _add(process, task, label + name, _jetSelector(c, jc, (), spec['cleaningDR']))
         vetoes = vetoSrcs or {}
+        if backToBack and name == '':
+            out = _backToBack(process, task, out, vetoes, backToBack, spec['cleaningDR'], spec['table']['name'])
         if vetoes:
             # Jets are kept; each channel's overlap flags feed veto<ch> columns and the channel's aggregators.
             _add(process, task, out + 'VetoTable',

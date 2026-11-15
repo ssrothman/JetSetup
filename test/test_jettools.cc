@@ -125,3 +125,38 @@ TEST_CASE("JER hybrid factor and matching", "[jettools]") {
   CHECK_FALSE(jerMatch(0.41, 100, 99, 0.8, 0.1));
   CHECK_FALSE(jerMatch(0.1, 100, 69, 0.8, 0.1));
 }
+
+TEST_CASE("selectBackToBack: leading non-vetoed jet, delta phi and asymmetry", "[jettools][b2b]") {
+  auto jet = [](double pt, double phi) {
+    EECJet j;
+    j.pt = pt;
+    j.phi = phi;
+    return j;
+  };
+  const BackToBackCuts c{2.8, 0.3};
+  // V at phi 0.1, pt 400. Jet 1 (pt 500) leads; dphi = 3.1, asymmetry = 100/900 = 0.11.
+  const srothman::EECJetCollection js{jet(300, 3.1), jet(500, -3.0), jet(200, 3.0)};
+  REQUIRE(selectBackToBack(js, {false, false, false}, 400, 0.1, c) == std::optional<std::size_t>(1));
+  // Vetoing the leader promotes jet 0 (pt 300, dphi = 3.0, asymmetry = 100/700 = 0.14).
+  CHECK(selectBackToBack(js, {false, true, false}, 400, 0.1, c) == std::optional<std::size_t>(0));
+  CHECK_FALSE(selectBackToBack(js, {true, true, true}, 400, 0.1, c));
+  CHECK_FALSE(selectBackToBack({}, {}, 400, 0.1, c));
+  CHECK_THROWS_AS(selectBackToBack(js, {false}, 400, 0.1, c), std::invalid_argument);
+
+  // Delta phi across the -pi/pi boundary: jet at phi -3.0, V at 3.0 -> dphi = 2pi - 6 = 0.28 (same side): fails.
+  CHECK_FALSE(selectBackToBack({jet(400, -3.0)}, {false}, 400, 3.0, c));
+  // Jet at phi -0.2, V at 2.9 -> dphi = 3.1: passes.
+  CHECK(selectBackToBack({jet(400, -0.2)}, {false}, 400, 2.9, c));
+  // dphi just below and above 2.8.
+  CHECK_FALSE(selectBackToBack({jet(400, 2.79)}, {false}, 400, 0.0, c));
+  CHECK(selectBackToBack({jet(400, 2.81)}, {false}, 400, 0.0, c));
+
+  // Asymmetry |a - b| / (a + b): 260 vs 480 -> 0.297 passes; 250 vs 480 -> 0.315 fails; symmetric in the two.
+  CHECK(selectBackToBack({jet(260, 3.1)}, {false}, 480, 0.0, c));
+  CHECK_FALSE(selectBackToBack({jet(250, 3.1)}, {false}, 480, 0.0, c));
+  CHECK(selectBackToBack({jet(480, 3.1)}, {false}, 260, 0.0, c));
+  CHECK_FALSE(selectBackToBack({jet(480, 3.1)}, {false}, 250, 0.0, c));
+
+  // The leading jet fails (same side); a lower-pt back-to-back jet is not taken instead.
+  CHECK_FALSE(selectBackToBack({jet(400, 0.2), jet(390, 3.1)}, {false, false}, 400, 0.0, c));
+}

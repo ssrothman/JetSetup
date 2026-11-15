@@ -57,6 +57,28 @@ namespace jetsetup {
     return false;
   }
 
+  std::optional<std::size_t> selectBackToBack(const srothman::EECJetCollection& jets,
+                                              const std::vector<bool>& vetoed,
+                                              double objPt,
+                                              double objPhi,
+                                              const BackToBackCuts& c) {
+    if (vetoed.size() != jets.size())
+      throw std::invalid_argument("selectBackToBack: " + std::to_string(vetoed.size()) + " veto flags for " +
+                                  std::to_string(jets.size()) + " jets");
+    std::optional<std::size_t> lead;
+    for (std::size_t i = 0; i < jets.size(); ++i)
+      if (!vetoed[i] && (!lead || jets[i].pt > jets[*lead].pt))
+        lead = i;
+    if (!lead)
+      return lead;
+    const auto& j = jets[*lead];
+    const double dPhi = std::abs(std::remainder(j.phi - objPhi, 2 * M_PI));
+    const double asymmetry = std::abs(j.pt - objPt) / (j.pt + objPt);
+    if (dPhi <= c.dPhiMin || asymmetry >= c.asymmetryMax)
+      lead.reset();
+    return lead;
+  }
+
   bool passes(const srothman::EECParticle& p, const ConstituentCuts& c) {
     if (pt(p) < c.ptMin || p.puppiWeight < c.minPuppiWeight)
       return false;

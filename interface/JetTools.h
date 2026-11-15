@@ -4,6 +4,7 @@
 #include "SRothman/DataFormats/interface/EECJet.h"
 
 #include <cstdint>
+#include <optional>
 #include <random>
 #include <string>
 #include <utility>
@@ -38,6 +39,19 @@ namespace jetsetup {
   // True if any (eta, phi) is within dR < dRmax of the jet axis.
   bool overlaps(const srothman::EECJet& j, const std::vector<std::pair<double, double>>& etaPhi, double dRmax);
   double deltaR(double eta1, double phi1, double eta2, double phi2);
+
+  // ---- back-to-back selection ----
+  struct BackToBackCuts {
+    double dPhiMin = 0;
+    double asymmetryMax = 1;  // on |pt_jet - pt_V| / (pt_jet + pt_V)
+  };
+  // Index of the highest-pt jet with vetoed[i] false, if it passes the cuts against the object (objPt, objPhi);
+  // when it fails, no lower-pt jet is tried. vetoed must be as long as jets (std::invalid_argument otherwise).
+  std::optional<std::size_t> selectBackToBack(const srothman::EECJetCollection& jets,
+                                              const std::vector<bool>& vetoed,
+                                              double objPt,
+                                              double objPhi,
+                                              const BackToBackCuts& c);
 
   // ---- constituent selection ----
   struct ConstituentCuts {
