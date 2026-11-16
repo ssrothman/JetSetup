@@ -4,6 +4,9 @@
 #include "DataFormats/Candidate/interface/LeafCandidate.h"
 #include "DataFormats/NanoAOD/interface/FlatTable.h"
 #include "DataFormats/PatCandidates/interface/Jet.h"
+#include "DataFormats/PatCandidates/interface/MET.h"
+#include "DataFormats/PatCandidates/interface/Muon.h"
+#include "DataFormats/VertexReco/interface/Vertex.h"
 #include "FWCore/TestProcessor/interface/TestProcessor.h"
 #include "FWCore/Utilities/interface/Exception.h"
 #include "SRothman/DataFormats/interface/EECJet.h"
@@ -768,4 +771,152 @@ TEST_CASE("JetVetoMapFlagProducer: event veto from selected jets in vetoed bins"
   CHECK(run({jet(15, vEta, vPhi, 3, 0.2)}));    // pt > ptMin required
   CHECK(run({jet(50, vEta, vPhi, 1, 0.2)}));    // no TightLeptonVeto
   CHECK(run({jet(50, vEta, vPhi, 3, 0.92)}));   // electromagnetic jet
+}
+
+namespace {
+  // pat::MET with Type-1 (default) p4 (t1x, t1y) and raw (rx, ry); the other levels are packed shifts (~1e-4 relative).
+  pat::MET makeMET(double t1x, double t1y, double rx, double ry) {
+    pat::MET m;
+    m.setP4(reco::Candidate::LorentzVector(t1x, t1y, 0, std::hypot(t1x, t1y)));
+    m.setCorShift(rx, ry, 0, pat::MET::None);
+    m.setCorShift(t1x, t1y, 0, pat::MET::T1);
+    return m;
+  }
+}  // namespace
+
+TEST_CASE("PATMETType1Producer: raw MET minus (full - L1) of the jets above the cuts; raw and Type1 levels kept",
+          "[modules][met][type1]") {
+  const std::string file = kJMEDir + "jet_jerc.json.gz";
+  const std::string l1Key = "Summer22EE_22Sep2023_V4_MC_L1FastJet_AK4PFPuppi",
+                    key = "Summer22EE_22Sep2023_V4_MC_L1L2L3Res_AK4PFPuppi";
+  edm::test::TestProcessor::Config config{
+      kHeader +
+      "process.toTest = cms.EDProducer('PATMETType1Producer', met = cms.InputTag('met'), jets = cms.InputTag('jets'), "
+      "muons = cms.InputTag('muons'), rho = cms.InputTag('rho'), jecSource = cms.string('correctionlib'), correctionFile = cms.string('" +
+      file + "'), l1Key = cms.string('" + l1Key + "'), key = cms.string('" + key +
+      "'), applyJER = cms.bool(True), ptMin = cms.double(15), absEtaMax = cms.double(5.2), emFractionMax = "
+      "cms.double(0.9))\nprocess.moduleToTest(process.toTest)\n"};
+  auto putM = config.produces<std::vector<pat::MET>>("met");
+  auto putJ = config.produces<std::vector<pat::Jet>>("jets");
+  auto putMu = config.produces<std::vector<pat::Muon>>("muons");
+  auto putR = config.produces<double>("rho");
+  edm::test::TestProcessor tester(config);
+  auto cs = correction::CorrectionSet::from_file(file);
+  const double rho = 25;
+  auto jet = [&](double pt, double eta, double phi, double jer, bool highEM) {
+    auto f = goodJet(eta);
+    if (highEM) {
+      f.chEmEF = 0.6;
+      f.neEmEF = 0.35;
+    }
+    pat::Jet j = pfJet(pt, eta, phi, f);
+    j.setJetArea(0.5);
+    j.addUserFloat("jerFactor", jer);
+    return j;
+  };
+  // 1 passes; 2 has a corrected pt below 15; 3 is beyond |eta| 5.2; 4 has EM fraction 0.95; 5 passes with a JER factor.
+  std::vector<pat::Jet> jets{jet(60, 0.5, 0.3, 1.0, false), jet(8, 0.2, 1.0, 1.0, false), jet(50, 5.3, 2.0, 1.0, false),
+                             jet(70, -1.0, -1.0, 1.0, true), jet(45, -2.0, 2.5, 1.1, false)};
+  auto ev = tester.test(std::make_pair(putM, std::make_unique<std::vector<pat::MET>>(
+                                                 std::vector<pat::MET>{makeMET(30, 40, 25, 35)})),
+                        std::make_pair(putJ, std::make_unique<std::vector<pat::Jet>>(jets)),
+                        std::make_pair(putMu, std::make_unique<std::vector<pat::Muon>>()),
+                        std::make_pair(putR, std::make_unique<double>(rho)));
+  const auto& out = *ev.get<std::vector<pat::MET>>();
+  REQUIRE(out.size() == 1);
+  double dx = 0, dy = 0;
+  for (std::size_t i : {0, 4}) {
+    const auto& j = jets[i];
+    const double l1 = cs->at(l1Key)->evaluate({0.5, j.eta(), j.pt(), rho});
+    const double c = cs->compound().at(key)->evaluate({0.5, j.eta(), j.pt(), rho});
+    const double s = j.userFloat("jerFactor");
+    const double d = j.pt() * (c * s - l1);
+    REQUIRE(std::abs(c * s - l1) > 1e-3);  // a non-trivial shift
+    dx += d * std::cos(j.phi());
+    dy += d * std::sin(j.phi());
+  }
+  CHECK(out[0].px() == Approx(25 - dx).epsilon(1e-6));
+  CHECK(out[0].py() == Approx(35 - dy).epsilon(1e-6));
+  CHECK(out[0].uncorPx() == Approx(25).margin(0.02));
+  CHECK(out[0].uncorPy() == Approx(35).margin(0.02));
+  CHECK(out[0].corPx(pat::MET::Type1) == Approx(30).margin(0.02));
+  CHECK(out[0].corPy(pat::MET::Type1) == Approx(40).margin(0.02));
+}
+
+TEST_CASE("PATMETXYCorrectionProducer: correctionlib MET XY correction on the Type-1 MET, data and MC",
+          "[modules][met][xy]") {
+  const std::string file = kJMEDir + "met_xyCorrections_2022_2022EE.json.gz";
+  auto cfg = [&](bool isData) {
+    return kHeader +
+           "process.toTest = cms.EDProducer('PATMETXYCorrectionProducer', met = cms.InputTag('met'), vertices = "
+           "cms.InputTag('pv'), correctionFile = cms.string('" +
+           file + "'), metType = cms.string('PuppiMET'), epoch = cms.string('2022EE'), isData = cms.bool(" +
+           (isData ? "True" : "False") +
+           "), variation = cms.string('nom'), ndofMin = cms.double(4), absZMax = cms.double(24), rhoMax = "
+           "cms.double(2))\nprocess.moduleToTest(process.toTest)\n";
+  };
+  auto cs = correction::CorrectionSet::from_file(file);
+  auto vtx = [](double ndof, double z, bool fake) {
+    reco::Vertex::Error e;
+    return reco::Vertex(reco::Vertex::Point(0, 0, z), e, fake ? 0.0 : 1.0, fake ? 0.0 : ndof, fake ? 0 : 5);
+  };
+  // Good: ndof 10, z 3; ndof 5, z -20. Not good: ndof 3, |z| 30, rho 3 (x = 3), fake.
+  reco::VertexCollection pv{vtx(10, 3, false), vtx(5, -20, false), vtx(3, 0, false), vtx(10, 30, false), vtx(10, 0, true)};
+  pv.push_back(reco::Vertex(reco::Vertex::Point(3, 0, 0), reco::Vertex::Error(), 1.0, 10, 5));
+  double ptIn = 0, phiIn = 0;
+  double out[2];
+  for (bool isData : {false, true}) {
+    edm::test::TestProcessor::Config config{cfg(isData)};
+    auto putM = config.produces<std::vector<pat::MET>>("met");
+    auto putV = config.produces<reco::VertexCollection>("pv");
+    edm::test::TestProcessor tester(config);
+    const auto met = makeMET(30, 40, 25, 35);
+    ptIn = met.pt();
+    phiIn = met.phi();
+    auto ev = tester.test(std::make_pair(putM, std::make_unique<std::vector<pat::MET>>(std::vector<pat::MET>{met})),
+                          std::make_pair(putV, std::make_unique<reco::VertexCollection>(pv)));
+    const auto& o = (*ev.get<std::vector<pat::MET>>())[0];
+    const std::string dt = isData ? "DATA" : "MC";
+    const double npv = 2;
+    CHECK(o.pt() == Approx(cs->at("met_xy_corrections")->evaluate({"pt", "PuppiMET", "2022EE", dt, "nom", ptIn, phiIn, npv})));
+    CHECK(o.phi() == Approx(cs->at("met_xy_corrections")->evaluate({"phi", "PuppiMET", "2022EE", dt, "nom", ptIn, phiIn, npv})));
+    CHECK(o.pt() != Approx(ptIn).epsilon(1e-6));
+    CHECK(o.uncorPx() == Approx(25).margin(0.02));
+    CHECK(o.corPx(pat::MET::Type1) == Approx(30).margin(0.02));
+    out[isData] = o.pt();
+  }
+  CHECK(out[0] != Approx(out[1]).epsilon(1e-9));  // MC and data corrections differ
+}
+
+TEST_CASE("PATMETMuonShiftProducer: MET += (original - corrected) over PF muons", "[modules][met][muons]") {
+  edm::test::TestProcessor::Config config{
+      kHeader +
+      "process.toTest = cms.EDProducer('PATMETMuonShiftProducer', met = cms.InputTag('met'), original = "
+      "cms.InputTag('orig'), corrected = cms.InputTag('corr'))\nprocess.moduleToTest(process.toTest)\n"};
+  auto putM = config.produces<std::vector<pat::MET>>("met");
+  auto putO = config.produces<std::vector<pat::Muon>>("orig");
+  auto putC = config.produces<std::vector<pat::Muon>>("corr");
+  edm::test::TestProcessor tester(config);
+  auto mu = [](double pt, double phi, bool pf) {
+    pat::Muon m(reco::Muon(-1, reco::Candidate::LorentzVector(reco::Candidate::PolarLorentzVector(pt, 0.2, phi, 0.1057))));
+    if (pf)
+      m.setType(reco::Muon::PFMuon);
+    return m;
+  };
+  std::vector<pat::Muon> orig{mu(50, 0.3, true), mu(40, 2.0, false)}, corr{mu(55, 0.3, true), mu(35, 2.0, false)};
+  auto ev = tester.test(std::make_pair(putM, std::make_unique<std::vector<pat::MET>>(
+                                                 std::vector<pat::MET>{makeMET(30, 40, 25, 35)})),
+                        std::make_pair(putO, std::make_unique<std::vector<pat::Muon>>(orig)),
+                        std::make_pair(putC, std::make_unique<std::vector<pat::Muon>>(corr)));
+  const auto& o = (*ev.get<std::vector<pat::MET>>())[0];
+  // Only the PF muon: its px changes by (50 - 55) cos(0.3).
+  CHECK(o.px() == Approx(30 + (orig[0].px() - corr[0].px())));
+  CHECK(o.py() == Approx(40 + (orig[0].py() - corr[0].py())));
+  CHECK(std::abs(o.px() - 30) > 1);
+  CHECK(o.uncorPx() == Approx(25).margin(0.02));
+  CHECK(o.corPx(pat::MET::Type1) == Approx(30).margin(0.02));
+  CHECK_THROWS(tester.test(std::make_pair(putM, std::make_unique<std::vector<pat::MET>>(
+                                                    std::vector<pat::MET>{makeMET(30, 40, 25, 35)})),
+                           std::make_pair(putO, std::make_unique<std::vector<pat::Muon>>(orig)),
+                           std::make_pair(putC, std::make_unique<std::vector<pat::Muon>>(std::vector<pat::Muon>{corr[0]}))));
 }

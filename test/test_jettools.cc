@@ -1,6 +1,7 @@
 #include "catch.hpp"
 
 #include "SRothman/JetSetup/interface/JetTools.h"
+#include "SRothman/JetSetup/interface/METTools.h"
 
 #include <cmath>
 #include <set>
@@ -196,4 +197,49 @@ TEST_CASE("leadingEmptyJetPt: jets without constituents passing pt, eta and ID, 
   CHECK(leadingEmptyJetPt({jet(300, 0.0, -2.0, 1, true)}, c, veto, 0.8) == 0);   // tight but not lepton veto
   CHECK(leadingEmptyJetPt({jet(300, 0.6, 1.2, 3, true)}, c, veto, 0.8) == 0);    // within 0.8 of the veto object
   CHECK(leadingEmptyJetPt({jet(250, 0.0, -2.0, 3, true), jet(320, 1.0, 2.5, 3, true)}, c, veto, 0.8) == 320);
+}
+
+TEST_CASE("type1Shift: (full - L1) along the jet phi, for jets passing the cuts", "[met][type1]") {
+  Type1Cuts c;  // 15 GeV, 5.2, 0.9
+  Type1Jet j;
+  j.pt = 40;
+  j.eta = 1.0;
+  j.phi = 0.6;
+  j.l1Factor = 0.95;
+  j.fullFactor = 1.2;
+  const double d = 40 * 1.2 - 40 * 0.95;
+  auto [x, y] = type1Shift({j}, c);
+  CHECK(x == Approx(d * std::cos(0.6)));
+  CHECK(y == Approx(d * std::sin(0.6)));
+  // JER smearing multiplies the full pt only.
+  j.smear = 1.1;
+  std::tie(x, y) = type1Shift({j}, c);
+  CHECK(x == Approx((40 * 1.2 * 1.1 - 40 * 0.95) * std::cos(0.6)));
+  // Two jets add.
+  Type1Jet k = j;
+  k.phi = -2.0;
+  std::tie(x, y) = type1Shift({j, k}, c);
+  CHECK(x == Approx((40 * 1.2 * 1.1 - 40 * 0.95) * (std::cos(0.6) + std::cos(-2.0))));
+  CHECK(type1Shift({}, c) == std::make_pair(0.0, 0.0));
+}
+
+TEST_CASE("type1Shift: cuts on the full pt, |eta| and the EM fraction", "[met][type1]") {
+  Type1Cuts c;
+  Type1Jet j;
+  j.pt = 10;
+  j.eta = 0.0;
+  j.phi = 0.0;
+  j.l1Factor = 0.9;
+  j.fullFactor = 1.4;  // full pt 14 < 15
+  CHECK(type1Shift({j}, c).first == 0.0);
+  j.fullFactor = 1.6;  // full pt 16 > 15, although the L1 pt is 9
+  CHECK(type1Shift({j}, c).first == Approx(16 - 9));
+  j.eta = 5.3;
+  CHECK(type1Shift({j}, c).first == 0.0);
+  j.eta = -5.1;
+  CHECK(type1Shift({j}, c).first == Approx(16 - 9));
+  j.emFraction = 0.9;
+  CHECK(type1Shift({j}, c).first == 0.0);
+  j.emFraction = 0.89;
+  CHECK(type1Shift({j}, c).first == Approx(16 - 9));
 }
