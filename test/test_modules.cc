@@ -686,6 +686,17 @@ TEST_CASE("JetId: JME correctionlib criteria, including where PFJetIDSelectionFu
   CHECK(jetsetup::JetId("", "AK8PUPPI").bits(goodJet()) == 0u);
 }
 
+TEST_CASE("JetId: a pat::Jet without PF specific gets only the no-PF bit", "[modules][jetid]") {
+  const jetsetup::JetId id(kJMEDir + "jetid.json.gz", "AK8PUPPI");
+  const pat::Jet pf = pfJet(300, 0.5, 0.1, goodJet());
+  CHECK(id.bits(pf) == 3u);
+  const pat::Jet noPF;
+  REQUIRE(!noPF.isPFJet());
+  CHECK(id.bits(noPF) == jetsetup::kNoPFSpecific);
+  CHECK((id.bits(noPF) & 3u) == 0u);
+  CHECK(jetsetup::JetId("", "AK8PUPPI").bits(noPF) == 0u);  // jet ID disabled
+}
+
 TEST_CASE("PATJetJECProducer: jetId from the correctionlib jet ID on raw fractions", "[modules][jec][jetid]") {
   edm::test::TestProcessor::Config config{
       kHeader +

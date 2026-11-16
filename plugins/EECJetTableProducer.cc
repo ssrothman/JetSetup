@@ -76,7 +76,7 @@ public:
     jt->addColumn<float>("mass", mass, "mass after corrections and variations", precision_);
     jt->addColumn<float>("rawPt", rawPt, "uncorrected pt", precision_);
     jt->addColumn<std::uint32_t>("srcIdx", srcIdx, "index in the source jet collection");
-    jt->addColumn<std::uint8_t>("jetId", id, "bit 0: tight, bit 1: tightLepVeto");
+    jt->addColumn<std::uint8_t>("jetId", id, "bit 0: tight, bit 1: tightLepVeto, bit 2: no PF specific in MiniAOD (fails both)");
     jt->addColumn<std::uint32_t>("nConstituents", nConst, "number of constituents (after selection)");
     event.put(jetPut_, std::move(jt));
     if (writeConstituents_) {

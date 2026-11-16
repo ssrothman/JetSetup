@@ -14,7 +14,8 @@
 // pat::Jet -> EECJet. Constituents are the jet daughters, optionally scaled by their PUPPI weight.
 // A jet above ptMin without daughters (MiniAOD drops them below its own pt 170) is kept without constituents, with a
 // warning, if allowNoDaughters; otherwise it is an error.
-// jetIdBits: JetId(jetIdFile, jetIdType) bits (0 if jetIdFile is empty).
+// jetIdBits: JetId(jetIdFile, jetIdType) bits, or only kNoPFSpecific for a jet without PF specific (0 if jetIdFile is
+// empty).
 class PATJetToEECJetProducer : public edm::stream::EDProducer<> {
 public:
   explicit PATJetToEECJetProducer(const edm::ParameterSet& cfg)

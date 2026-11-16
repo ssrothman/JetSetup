@@ -29,6 +29,9 @@ namespace jetsetup {
             j.neutralMultiplicity()};
   }
 
+  // Bit 2 of the pat::Jet jet ID: MiniAOD dropped the PF specific (slimmedJetsAK8, pt < 170), so there is no ID.
+  constexpr unsigned kNoPFSpecific = 4;
+
   // JME correctionlib jet ID (jetid.json.gz): bits() gives bit 0 <type>_Tight and bit 1 <type>_TightLeptonVeto,
   // with type e.g. AK8PUPPI. An empty file disables it (bits 0).
   class JetId {
@@ -41,7 +44,11 @@ namespace jetsetup {
       lepVeto_ = cset->at(type + "_TightLeptonVeto");
     }
 
-    unsigned bits(const pat::Jet& j) const { return tight_ ? bits(jetIdInputs(j)) : 0; }
+    unsigned bits(const pat::Jet& j) const {
+      if (!tight_)
+        return 0;
+      return j.isPFJet() ? bits(jetIdInputs(j)) : kNoPFSpecific;
+    }
 
     unsigned bits(const JetIdInputs& in) const {
       if (!tight_)
