@@ -2,36 +2,31 @@
 #include "FWCore/Framework/interface/Event.h"
 #include "FWCore/Framework/interface/MakerMacros.h"
 #include "FWCore/Framework/interface/stream/EDProducer.h"
+#include "FWCore/MessageLogger/interface/MessageLogger.h"
 #include "FWCore/ParameterSet/interface/ConfigurationDescriptions.h"
 #include "FWCore/ParameterSet/interface/ParameterSetDescription.h"
-#include "PhysicsTools/SelectorUtils/interface/PFJetIDSelectionFunctor.h"
 #include "SRothman/JetSetup/plugins/ConstituentFill.h"
+#include "SRothman/JetSetup/plugins/JetId.h"
 
 #include <memory>
 #include <optional>
 
 // pat::Jet -> EECJet. Constituents are the jet daughters, optionally scaled by their PUPPI weight.
-// Throws for a jet above ptMin without daughters.
-// jetIdBits: bit 0 = TIGHT, bit 1 = TIGHTLEPVETO of PFJetIDSelectionFunctor(jetIdVersion); 0 if jetIdVersion is empty.
+// A jet above ptMin without daughters (MiniAOD drops them below its own pt 170) is kept without constituents, with a
+// warning, if allowNoDaughters; otherwise it is an error.
+// jetIdBits: JetId(jetIdFile, jetIdType) bits (0 if jetIdFile is empty).
 class PATJetToEECJetProducer : public edm::stream::EDProducer<> {
 public:
   explicit PATJetToEECJetProducer(const edm::ParameterSet& cfg)
       : src_(consumes(cfg.getParameter<edm::InputTag>("src"))),
         put_(produces()),
         applyPuppi_(cfg.getParameter<bool>("applyPuppiWeights")),
-        ptMin_(cfg.getParameter<double>("ptMin")) {
+        ptMin_(cfg.getParameter<double>("ptMin")),
+        allowNoDaughters_(cfg.getParameter<bool>("allowNoDaughters")),
+        jetId_(cfg.getParameter<std::string>("jetIdFile"), cfg.getParameter<std::string>("jetIdType")) {
     const auto vm = cfg.getParameter<edm::InputTag>("puppiValueMap");
     if (!vm.label().empty())
       vmToken_ = consumes(vm);
-    const auto version = cfg.getParameter<std::string>("jetIdVersion");
-    if (!version.empty()) {
-      edm::ParameterSet p;
-      p.addParameter<std::string>("version", version);
-      p.addParameter<std::string>("quality", "TIGHT");
-      tight_.emplace(p);
-      p.addParameter<std::string>("quality", "TIGHTLEPVETO");
-      tightLepVeto_.emplace(p);
-    }
   }
 
   static void fillDescriptions(edm::ConfigurationDescriptions& descriptions) {
@@ -40,9 +35,11 @@ public:
     desc.add<bool>("applyPuppiWeights", true);
     desc.add<edm::InputTag>("puppiValueMap", edm::InputTag(""))
         ->setComment("empty: use pat::PackedCandidate::puppiWeight()");
-    desc.add<std::string>("jetIdVersion", "RUN3PUPPIruns2022FGruns2023CD")
-        ->setComment("PFJetIDSelectionFunctor version; empty: no jet ID bits");
-    desc.add<double>("ptMin", 0.0)->setComment("corrected pt threshold applied before conversion");
+    desc.add<std::string>("jetIdFile", "")->setComment("JME jetid.json.gz; empty: no jet ID bits");
+    desc.add<std::string>("jetIdType", "AK8PUPPI")->setComment("correction key prefix, e.g. AK8PUPPI");
+    desc.add<double>("ptMin", 0.0)->setComment("pt threshold (after any JEC and JER of src) applied before conversion");
+    desc.add<bool>("allowNoDaughters", false)
+        ->setComment("keep a jet without daughters, without constituents and with a warning; false: error");
     descriptions.addWithDefaultLabel(desc);
   }
 
@@ -59,17 +56,20 @@ public:
       j.eta = jet.eta();
       j.phi = jet.phi();
       j.mass = jet.mass();
-      j.rawPt = jet.jecSetsAvailable() ? jet.correctedP4("Uncorrected").pt() : jet.pt();
+      // Level 0, not "Uncorrected": PATJetJERCProducer inserts levels below it, so only level 0 stays the raw jet.
+      j.rawPt = jet.jecSetsAvailable() ? jet.correctedP4(0).pt() : jet.pt();
+      if (jet.hasUserFloat("jerFactor"))
+        j.jerFactor = jet.userFloat("jerFactor");
       j.srcIdx = i;
-      if (tight_) {
-        pat::strbitset r1 = tight_->getBitTemplate(), r2 = tightLepVeto_->getBitTemplate();
-        j.jetIdBits = ((*tight_)(jet, r1) ? 1u : 0u) | ((*tightLepVeto_)(jet, r2) ? 2u : 0u);
+      j.jetIdBits = jetId_.bits(jet);
+      if (jet.numberOfDaughters() == 0) {
+        if (!allowNoDaughters_)
+          throw cms::Exception("JetSetup") << "PATJetToEECJetProducer: jet " << i << " (pt " << jet.pt()
+                                           << ") has no daughters in the input; raise ptMin above the MiniAOD "
+                                              "dropDaughters threshold (slimmedJetsAK8: pt < 170) or recluster";
+        edm::LogWarning("JetSetup") << "PATJetToEECJetProducer: jet " << i << " (pt " << jet.pt() << ", eta "
+                                    << jet.eta() << ") has no daughters; kept without constituents";
       }
-      // MiniAOD drops the daughters of some jets (slimmedJetsAK8: pt < 170); an empty EEC would bias silently.
-      if (jet.numberOfDaughters() == 0)
-        throw cms::Exception("JetSetup") << "PATJetToEECJetProducer: jet " << i << " (pt " << jet.pt()
-                                         << ") has no daughters in the input; raise ptMin above the MiniAOD "
-                                            "dropDaughters threshold (slimmedJetsAK8: pt < 170) or recluster";
       for (const auto& c : jet.daughterPtrVector()) {
         const float w = applyPuppi_ ? jetsetup::puppiWeight(c, vm) : 1.0f;
         jetsetup::appendConstituent(j, *c, w, c.key());
@@ -85,7 +85,8 @@ private:
   std::optional<edm::EDGetTokenT<edm::ValueMap<float>>> vmToken_;
   const bool applyPuppi_;
   const double ptMin_;
-  std::optional<PFJetIDSelectionFunctor> tight_, tightLepVeto_;
+  const bool allowNoDaughters_;
+  const jetsetup::JetId jetId_;
 };
 
 DEFINE_FWK_MODULE(PATJetToEECJetProducer);

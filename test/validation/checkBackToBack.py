@@ -33,7 +33,7 @@ LEVELS = {'reco': ('', 'RecoJet', 'Reco'), 'gen': ('Gen', 'GenJet', 'Gen')}
 def expected(ev, level, ch, b2b):
     """Index of the jet selected by the channel in the off event ev, or None."""
     P, jets, _ = LEVELS[level]
-    if not ev[P + 'Selection_' + ch] or len(ev[P + ch + 'Boson_pt']) == 0:
+    if not ev[P + 'Selection_' + ch + 'Sel'] or len(ev[P + ch + 'Boson_pt']) == 0:
         return None
     vpt, vphi = ev[P + ch + 'Boson_pt'][0], ev[P + ch + 'Boson_phi'][0]
     cand = [i for i in range(len(ev[jets + '_pt'])) if not ev[jets + '_veto' + ch][i]]
@@ -61,10 +61,7 @@ def passes(e):
     ev = off[offIdx[e]]
     for lev, (P, _, _) in LEVELS.items():
         for ch in sel[lev]['channels']:
-            if ch in chans[lev]:
-                if sele[e][(lev, ch)] is not None:
-                    return True
-            elif ev[P + 'Selection_' + ch]:
+            if ev[P + 'Selection_' + ch] and (ch not in chans[lev] or sele[e][(lev, ch)] is not None):
                 return True
     return False
 
@@ -82,7 +79,9 @@ for e in common:
     for lev, (P, jets, eecPrefix) in LEVELS.items():
         for ch in chans[lev]:
             nFlag += 1
-            badFlag += bool(a[P + 'Selection_B2B' + ch]) != (sele[e][(lev, ch)] is not None)
+            hasJet = sele[e][(lev, ch)] is not None
+            badFlag += bool(a[P + 'Selection_' + ch + 'B2B']) != hasJet
+            badFlag += bool(a[P + 'Selection_' + ch]) != (bool(b[P + 'Selection_' + ch]) and hasJet)
         keep = sorted({i for (l, ch), i in sele[e].items() if l == lev and i is not None})
         nJets += len(keep)
         cols = [c[len(jets) + 1:] for c in on.fields if c.startswith(jets + '_') and not c.startswith(jets + '_b2b')]
@@ -101,15 +100,16 @@ for e in common:
                 mOn = np.asarray(a[t + 'Entries_iJet']) == kOn
                 mOff = np.asarray(b[t + 'Entries_iJet']) == kOff
                 badEEC += not all(np.array_equal(np.asarray(a[c])[mOn], np.asarray(b[c])[mOff]) for c in coords)
-report('B2B flags', badFlag == 0, '%d mismatches in %d (event, level, channel)' % (badFlag, nFlag))
+report('B2B and channel flags', badFlag == 0, '%d mismatches in 2 x %d (event, level, channel)' % (badFlag, nFlag))
 report('selected jets', badJet == 0 and nJets > 0, '%d mismatches; %d jets compared column by column' % (badJet, nJet))
 report('EEC entries of the selected jets', badEEC == 0 and nEEC > 0,
        '%d mismatches in %d (jet, table) over %s' % (badEEC, nEEC, eecTables))
 # Everything that does not describe jets is unchanged for the written events.
 jetTables = {'RecoJet', 'GenJet', 'RecoJetConstituents', 'GenJetConstituents'}
 jetTables |= {x + s for x in eecTables for s in ('', 'Entries')}
+flagCols = {P + 'Selection_' + ch for lev, (P, _, _) in LEVELS.items() for ch in chans[lev]}
 other = [c for c in on.fields if c in off.fields and c.split('_')[0].removeprefix('n') not in jetTables
-         and c.split('_')[0] not in jetTables]
+         and c.split('_')[0] not in jetTables and c not in flagCols]
 diff = [c for c in other if ak.to_list(on[c][[onIdx[e] for e in common]]) != ak.to_list(off[c][[offIdx[e] for e in common]])]
 report('other columns unchanged', not diff, '%d columns compared; differing: %s' % (len(other), diff[:5]))
 print('ALL PASS' if ok else 'SOME FAILED')

@@ -1,11 +1,11 @@
 #include "DataFormats/PatCandidates/interface/Jet.h"
 #include "FWCore/Framework/interface/Event.h"
 #include "FWCore/Framework/interface/MakerMacros.h"
-#include "FWCore/Framework/interface/stream/EDProducer.h"
+#include "FWCore/Framework/interface/global/EDProducer.h"
 #include "FWCore/ParameterSet/interface/ConfigurationDescriptions.h"
 #include "FWCore/ParameterSet/interface/ParameterSetDescription.h"
 #include "FWCore/Utilities/interface/Exception.h"
-#include "PhysicsTools/SelectorUtils/interface/PFJetIDSelectionFunctor.h"
+#include "SRothman/JetSetup/plugins/JetId.h"
 #include "correction.h"
 
 #include <algorithm>
@@ -17,16 +17,15 @@
 // compound correction `key` (inputs JetA, JetEta, JetPt of the raw jet, Rho, and run for data keys), sorted by corrected pt
 // if sortByPt (otherwise in source order, so that srcIdx is the position). User data:
 // rawPt, jecFactor (C), jesUncTotal (relative uncertainty from uncKey at the corrected pt; absent if uncKey is
-// empty), srcIdx (index in src) and jetId (bit 0 TIGHT, bit 1 TIGHTLEPVETO of PFJetIDSelectionFunctor; 0 if
-// jetIdVersion is empty).
-// A stream module: PFJetIDSelectionFunctor::operator() is not const.
-class PATJetJECProducer : public edm::stream::EDProducer<> {
+// empty), srcIdx (index in src) and jetId (JetId(jetIdFile, jetIdType) bits; 0 if jetIdFile is empty).
+class PATJetJECProducer : public edm::global::EDProducer<> {
 public:
   explicit PATJetJECProducer(const edm::ParameterSet& cfg)
       : src_(consumes(cfg.getParameter<edm::InputTag>("src"))),
         rho_(consumes(cfg.getParameter<edm::InputTag>("rho"))),
         put_(produces()),
-        sortByPt_(cfg.getParameter<bool>("sortByPt")) {
+        sortByPt_(cfg.getParameter<bool>("sortByPt")),
+        jetId_(cfg.getParameter<std::string>("jetIdFile"), cfg.getParameter<std::string>("jetIdType")) {
     auto cset = correction::CorrectionSet::from_file(cfg.getParameter<std::string>("correctionFile"));
     jec_ = cset->compound().at(cfg.getParameter<std::string>("key"));
     for (const auto& in : jec_->inputs())
@@ -36,15 +35,6 @@ public:
     const auto unc = cfg.getParameter<std::string>("uncKey");
     if (!unc.empty())
       unc_ = cset->at(unc);
-    const auto version = cfg.getParameter<std::string>("jetIdVersion");
-    if (!version.empty()) {
-      edm::ParameterSet p;
-      p.addParameter<std::string>("version", version);
-      p.addParameter<std::string>("quality", "TIGHT");
-      tight_.emplace(p);
-      p.addParameter<std::string>("quality", "TIGHTLEPVETO");
-      tightLepVeto_.emplace(p);
-    }
   }
 
   static void fillDescriptions(edm::ConfigurationDescriptions& descriptions) {
@@ -54,12 +44,13 @@ public:
     desc.add<std::string>("correctionFile");
     desc.add<std::string>("key")->setComment("compound correction, e.g. ..._MC_L1L2L3Res_AK4PFPuppi");
     desc.add<std::string>("uncKey")->setComment("JES uncertainty, e.g. ..._MC_Total_AK4PFPuppi; empty: none");
-    desc.add<std::string>("jetIdVersion")->setComment("PFJetIDSelectionFunctor version; empty: jetId 0");
+    desc.add<std::string>("jetIdFile")->setComment("JME jetid.json.gz; empty: jetId 0");
+    desc.add<std::string>("jetIdType")->setComment("correction key prefix, e.g. AK4PUPPI; unused if jetIdFile is empty");
     desc.add<bool>("sortByPt")->setComment("sort by corrected pt; false: source order");
     descriptions.addWithDefaultLabel(desc);
   }
 
-  void produce(edm::Event& event, const edm::EventSetup&) override {
+  void produce(edm::StreamID, edm::Event& event, const edm::EventSetup&) const override {
     const auto& jets = event.get(src_);
     const double rho = event.get(rho_);
     auto out = std::make_unique<std::vector<pat::Jet>>();
@@ -84,12 +75,7 @@ public:
       if (unc_)
         cj.addUserFloat("jesUncTotal", (*unc_)->evaluate({cj.eta(), cj.pt()}));
       cj.addUserInt("srcIdx", i);
-      int id = 0;
-      if (tight_) {
-        pat::strbitset r1 = tight_->getBitTemplate(), r2 = tightLepVeto_->getBitTemplate();
-        id = ((*tight_)(j, r1) ? 1 : 0) | ((*tightLepVeto_)(j, r2) ? 2 : 0);
-      }
-      cj.addUserInt("jetId", id);
+      cj.addUserInt("jetId", jetId_.bits(j));
       out->push_back(std::move(cj));
     }
     if (sortByPt_)
@@ -104,7 +90,7 @@ private:
   const bool sortByPt_;
   correction::CompoundCorrection::Ref jec_;
   std::optional<correction::Correction::Ref> unc_;
-  std::optional<PFJetIDSelectionFunctor> tight_, tightLepVeto_;
+  const jetsetup::JetId jetId_;
 };
 
 DEFINE_FWK_MODULE(PATJetJECProducer);

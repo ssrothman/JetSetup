@@ -6,7 +6,7 @@ translation, jet and constituent selection, and systematic variations, plus Nano
 ## Modules
 | Module | Purpose |
 |---|---|
-| `PATJetToEECJetProducer` | `pat::Jet` → EECJet. Constituents are the daughters, scaled by their PUPPI weight (packed `puppiWeight()` or a ValueMap). `jetIdBits`: bit 0 TIGHT, bit 1 TIGHTLEPVETO (`PFJetIDSelectionFunctor`, default `RUN3PUPPIruns2022FGruns2023CD`). **Throws for a jet above `ptMin` without daughters.** MiniAOD drops the daughters of `slimmedJetsAK8` with pt < 170 (`PhysicsTools/PatAlgos/python/slimming/applySubstructure_cff.py`), so `ptMin` must be ≥ 170 for that collection. |
+| `PATJetToEECJetProducer` | `pat::Jet` → EECJet. Constituents are the daughters, scaled by their PUPPI weight (packed `puppiWeight()` or a ValueMap). `jetIdBits`: bit 0 Tight, bit 1 TightLeptonVeto of the JME correctionlib jet ID (`jetIdFile`, `jetIdType`; `JetId.h`), on the raw energy fractions. **Throws for a jet above `ptMin` without daughters.** MiniAOD drops the daughters of `slimmedJetsAK8` with pt < 170 (`PhysicsTools/PatAlgos/python/slimming/applySubstructure_cff.py`), so `ptMin` must be ≥ 170 for that collection. |
 | `GenJetToEECJetProducer` | `reco::GenJet` → EECJet with its daughters (packed gen particles). |
 | `ReclusterEECJetProducer` | fastjet reclustering of any candidate collection (anti-kt/kt/CA, any R). Optional PUPPI weights; `dropAbsPdgIds` (for example neutrinos at gen level). Jets are uncorrected, with no ID. |
 | `EECJetSelector` | pt, \|η\|, required `jetIdBits`, minimum constituents, optional ΔR removal against `View<reco::Candidate>` inputs (unused by `setupJets`, which flags instead). |
@@ -15,10 +15,15 @@ translation, jet and constituent selection, and systematic variations, plus Nano
 | `EECJetMaskSelector` | keeps the jets flagged in any of several `std::vector<bool>` masks; per-channel flags aligned with the kept jets. |
 | `EECJetFlagTableProducer` | bool columns from `std::vector<bool>` flags, extending a jet table (`b2b<channel>`). |
 | `EECConstituentSelector` | constituent pt (after PUPPI weighting), charged only, \|pdgId\| keep/drop lists, minimum PUPPI weight. |
-| `EECJetVariationProducer` | one variation per instance: `jes` (up/down, Total uncertainty), `jer` (hybrid smearing: nominal/up/down), `constScale`, `constDrop` (by constituent category). JES/JER change only the jet four-momentum. Corrections are read from the JME correctionlib JSONs. |
+| `EECJetVariationProducer` | one constituent variation per instance: `constScale`, `constDrop` (by constituent category). |
+| `PATJetJERCProducer` | pat::Jet copies with one JES (`jes` up/down, Total uncertainty) or JER (`jer`: hybrid smearing, nominal/up/down) step on the four-momentum, in source order, from the JME correctionlib JSONs. `pat::Jet::scaleEnergy` keeps `correctedP4(0)` and the energy fractions at the raw jet; userFloat `jerFactor` accumulates the JER factors. Validated against the central `SmearedPATJetProducer` (`test/validation/compareCentralJER*.py`). |
+| `EECGenJetMCTableProducer` | extension of a gen jet table: flavour (`JetFlavourClustering` infos at `srcIdx`) and the closest hadronically decaying W/Z/H with its daughters inside the jet. |
 | `EECJetTableProducer` | NanoAOD tables `<name>` (jets) and optionally `<name>Constituents`. |
-| `EECJetExtensionTableProducer` | extension of a jet table: YAML string-expression columns on the source `pat::Jet` (`src[srcIdx]`), optionally on a re-tagged copy in the same order (`taggedJets`, `taggedVariables`; a jet that differs in η/φ is an error), and `jerFactor` (the JER smearing factor applied, accumulated in `EECJet::jerFactor` by `EECJetVariationProducer`). Nominal table only. |
-| `PATJetJECProducer` | pat::Jet copies with the JEC re-applied from the raw momentum (correctionlib compound key), sorted by pt if `sortByPt` (else in source order); `correctedP4("Uncorrected")` and the energy fractions still refer to the raw jet; userFloats `rawPt`, `jecFactor`, `jesUncTotal`; userInts `srcIdx`, `jetId`. A stream module (the jet-ID functor is not const). Used for the AK4 table and, with a `jec` block, before the AK8 translator. |
+| `EECJetExtensionTableProducer` | extension of a jet table: YAML string-expression columns on the source `pat::Jet` (`src[srcIdx]`), optionally on a re-tagged copy in the same order (`taggedJets`, `taggedVariables`; a jet that differs in η/φ is an error), and `jerFactor` (the JER smearing factor applied, from the translator, which reads the pat::Jet userFloat `jerFactor`). Nominal table only. |
+| `PATJetJECProducer` | pat::Jet copies with the JEC re-applied from the raw momentum (correctionlib compound key), sorted by pt if `sortByPt` (else in source order); `correctedP4("Uncorrected")` and the energy fractions still refer to the raw jet; userFloats `rawPt`, `jecFactor`, `jesUncTotal`; userInts `srcIdx`, `jetId` (JME correctionlib jet ID). Used for the AK4 table, the jet veto map and, with a `jec` block, before the AK8 translator. |
+| `JetVetoMapFlagProducer` | bool event flag of the JME Run 3 jet veto map: false if a jet of `src` (JEC-corrected, userInt `jetId`) with pt > `ptMin`, `jetId & idMask`, chEmEF + neEmEF < `emFractionMax` lies in a vetoed bin of the correctionlib map. Validated against an FWLite recomputation (`test/validation/checkJetVetoMap.py`). |
+
+`JetId.h`: the JME jet ID from `jetid.json.gz`. JME's MiniAOD prescription (fraction accessors and the criteria table) instead of `PFJetIDSelectionFunctor`, whose CMSSW_15_0_22 `RUN3PUPPIruns2022FGruns2023CD` TIGHTLEPVETO keeps NHF < 0.90 (unreachable `else if`).
 
 Random numbers (JER stochastic smearing, constituent drop) are seeded by (run, lumi, event, source-jet index, `seedSalt`)
 and not by the module label. Every variation chain with the same salt therefore draws the same numbers for a given jet.
@@ -32,10 +37,12 @@ The spec is one entry of `jets/collections` in the boostedV analysis YAML
 (`simulation/configs/default.yaml`, schema `analysis.schema.yaml`), and the helper has no physics defaults of its own.
 It returns `{variationName: final label}`, where `''` is the nominal chain:
 
-- nominal (reco, `pat`, MC): `<label>Raw → <label>JER (nominal) → <label>Const → <label>`
-- `jes`: `Raw → JES up/down → JER nominal → Const → <label><Name>`
-- `jer`: `Raw → JER up/down → Const → …`
-- `constScale` / `constDrop`: `<label>JER → variation → Const → …`
+- nominal (reco, `pat`, MC): `[<label>JEC →] <label>JER (nominal) → <label>Raw → <label>Const → <label>`; JES and JER
+  act on the pat::Jets, so `translator.ptMin` and every later cut see the smeared jets
+- `jes`: `<label><Name>JES up/down → <label><Name>JER nominal → <label><Name>Raw → Const → <label><Name>`
+- `jer`: `<label><Name>JER up/down → <label><Name>Raw → Const → …`
+- `constScale` / `constDrop`: `<label>Raw → variation → Const → …`
+- gen `pat` collections also get `<label>Partons`, `<label>FlavourInfos` and the `EECGenJetMCTableProducer` table.
 - `cuts`: the nominal chain with overridden `jetCuts` / `constituentCuts`.
 
 Variations, and JER smearing, are built in MC only. The JME correction file and keys and the variation sizes come
@@ -46,3 +53,5 @@ from the spec; the constituent-variation sizes in `default.yaml` are placeholder
 - Real-data validation (manual, needs a MiniAOD file):
   `cmsRun test/validation/validateJets_cfg.py config=<analysis yaml> inputFiles=file:... outputFile=jets.root maxEvents=2000` then
   `python3 -I test/validation/checkJets.py jets_numEvent2000.root`.
+- Jet veto map: `cmsRun ../EventSelection/test/validation/validateSelection_cfg.py config=<yaml> globalTag=<GT> inputFiles=file:mini.root outputFile=sel.root`
+  then `python3 test/validation/checkJetVetoMap.py <yaml> mini.root sel.root [--mutate]`.

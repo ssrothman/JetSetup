@@ -160,3 +160,40 @@ TEST_CASE("selectBackToBack: leading non-vetoed jet, delta phi and asymmetry", "
   // The leading jet fails (same side); a lower-pt back-to-back jet is not taken instead.
   CHECK_FALSE(selectBackToBack({jet(400, 0.2), jet(390, 3.1)}, {false, false}, 400, 0.0, c));
 }
+
+TEST_CASE("selectBackToBack: a higher-pt blocking jet prevents the selection", "[jettools][b2b]") {
+  EECJet j;
+  j.pt = 450;
+  j.phi = 3.1;
+  const BackToBackCuts c{2.8, 0.3};
+  REQUIRE(selectBackToBack({j}, {false}, 400, 0.0, c, 0) == std::optional<std::size_t>(0));
+  CHECK(selectBackToBack({j}, {false}, 400, 0.0, c, 449) == std::optional<std::size_t>(0));  // below the jet
+  CHECK_FALSE(selectBackToBack({j}, {false}, 400, 0.0, c, 451));                            // would lead
+  CHECK_FALSE(selectBackToBack({}, {}, 400, 0.0, c, 451));
+}
+
+TEST_CASE("leadingEmptyJetPt: jets without constituents passing pt, eta and ID, away from the vetoes", "[jettools][b2b]") {
+  auto jet = [](double pt, double eta, double phi, unsigned id, bool empty) {
+    EECJet j;
+    j.pt = pt;
+    j.eta = eta;
+    j.phi = phi;
+    j.jetIdBits = id;
+    if (!empty)
+      j.constituents.resize(3);
+    return j;
+  };
+  JetCuts c;
+  c.ptMin = 200;
+  c.absEtaMax = 2.4;
+  c.idMask = 3;
+  c.minConstituents = 2;  // ignored: the jets are empty by definition
+  const std::vector<std::pair<double, double>> veto{{0.5, 1.0}};
+  CHECK(leadingEmptyJetPt({jet(300, 0.0, -2.0, 3, true)}, c, veto, 0.8) == 300);
+  CHECK(leadingEmptyJetPt({jet(300, 0.0, -2.0, 3, false)}, c, veto, 0.8) == 0);  // has constituents
+  CHECK(leadingEmptyJetPt({jet(199, 0.0, -2.0, 3, true)}, c, veto, 0.8) == 0);   // pt
+  CHECK(leadingEmptyJetPt({jet(300, 2.5, -2.0, 3, true)}, c, veto, 0.8) == 0);   // eta
+  CHECK(leadingEmptyJetPt({jet(300, 0.0, -2.0, 1, true)}, c, veto, 0.8) == 0);   // tight but not lepton veto
+  CHECK(leadingEmptyJetPt({jet(300, 0.6, 1.2, 3, true)}, c, veto, 0.8) == 0);    // within 0.8 of the veto object
+  CHECK(leadingEmptyJetPt({jet(250, 0.0, -2.0, 3, true), jet(320, 1.0, 2.5, 3, true)}, c, veto, 0.8) == 320);
+}

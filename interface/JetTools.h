@@ -46,12 +46,21 @@ namespace jetsetup {
     double asymmetryMax = 1;  // on |pt_jet - pt_V| / (pt_jet + pt_V)
   };
   // Index of the highest-pt jet with vetoed[i] false, if it passes the cuts against the object (objPt, objPhi);
-  // when it fails, no lower-pt jet is tried. vetoed must be as long as jets (std::invalid_argument otherwise).
+  // when it fails, no lower-pt jet is tried. A jet outside `jets` with pt blockingPt would lead instead when its pt is
+  // higher, and then nothing is selected (blockingPt <= 0: none). vetoed must be as long as jets
+  // (std::invalid_argument otherwise).
   std::optional<std::size_t> selectBackToBack(const srothman::EECJetCollection& jets,
                                               const std::vector<bool>& vetoed,
                                               double objPt,
                                               double objPhi,
-                                              const BackToBackCuts& c);
+                                              const BackToBackCuts& c,
+                                              double blockingPt = 0);
+  // Highest pt among the jets without constituents (MiniAOD jets whose daughters were dropped) that pass the pt, eta
+  // and ID cuts of c (not minConstituents) and lie at dR >= vetoDR from every (eta, phi) of vetoEtaPhi; 0 if none.
+  double leadingEmptyJetPt(const srothman::EECJetCollection& jets,
+                           const JetCuts& c,
+                           const std::vector<std::pair<double, double>>& vetoEtaPhi,
+                           double vetoDR);
 
   // ---- constituent selection ----
   struct ConstituentCuts {

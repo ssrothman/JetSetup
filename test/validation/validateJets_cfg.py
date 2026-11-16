@@ -36,6 +36,10 @@ recoRc = dict(copy.deepcopy(reco), **recluster, table=dict(name='RecoAK8Rc', pre
 genRc = dict(copy.deepcopy(gen), **dict(recluster, src='packedGenParticles',
                                         translator=dict(recluster['translator'], applyPuppiWeights=False,
                                                         dropAbsPdgIds=[12, 14, 16])), table=dict(name='GenAK8Rc', precision=-1))
+for rc in (recoRc, genRc):  # needs MiniAOD (pat) jets
+    rc.pop('jec', None)
+for spec in (reco, gen, recoRc, genRc):  # the taggers need a GlobalTag, which this job has not
+    spec.pop('retag', None)
 reco['table']['name'], gen['table']['name'] = 'RecoAK8', 'GenAK8'
 for label, spec in (('recoAK8', reco), ('genAK8', gen), ('recoAK8Rc', recoRc), ('genAK8Rc', genRc)):
     setupJets(process, label, spec, isMC=True, writeConstituents=True, task=task)

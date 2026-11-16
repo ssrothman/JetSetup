@@ -1,14 +1,15 @@
-"""Builds EECJetCollection chains (translate -> [JES/JER] -> constituent selection -> jet selection) with
-systematic variations, and their NanoAOD tables.
+"""Builds EECJetCollection chains ([JES/JER on the pat::Jets] -> translate -> constituent selection -> jet selection)
+with systematic variations, and their NanoAOD tables.
 
 Every value comes from the caller's collection spec (see simulation/configs/default.yaml in boostedV); there are
 no physics defaults here.
 
-Nominal reco chain (mode 'pat', MC):  [<label>JEC ->] <label>Raw -> <label>JER (nominal) -> <label>Const -> <label>
+Nominal reco chain (mode 'pat', MC):  [<label>JEC ->] <label>JER (nominal) -> <label>Raw -> <label>Const -> <label>
+JES and JER act on the pat::Jets, so the translator threshold and every later cut see the smeared jets.
 Variation V gets its own chain ending in <label><V>:
-  jes        Raw -> JES up/down -> JER nominal -> Const -> <label><V>
-  jer        Raw -> JER up/down -> Const -> ...
-  constScale / constDrop   <label>JER -> variation -> Const -> ...
+  jes        <label><V>JES up/down -> <label><V>JER nominal -> <label><V>Raw -> Const -> <label><V>
+  jer        <label><V>JER up/down -> <label><V>Raw -> Const -> ...
+  constScale / constDrop   <label>Raw -> variation -> Const -> ...
   cuts       nominal chain with overridden jetCuts / constituentCuts
 """
 import FWCore.ParameterSet.Config as cms
@@ -34,18 +35,19 @@ def _constSelector(src, c):
                           dropAbsPdgIds=cms.vint32(*c['dropAbsPdgIds']), minPuppiWeight=cms.double(c['minPuppiWeight']))
 
 
-def _variation(src, R, jerc, vtype, direction='nominal', categories=(), scale=1.0, dropProbability=0.0, seedSalt=0):
-    # Parameters a variation type does not use are set to inert values so that every parameter is explicit.
-    j = jerc or dict(correctionFile='', jesKey='', jerScaleFactorKey='', jerScaleFactorUncertaintyKey='',
-                          jerResolutionKey='', rho='', genJets='')
+def _variation(src, vtype, categories=(), scale=1.0, dropProbability=0.0, seedSalt=0):
     return cms.EDProducer('EECJetVariationProducer', src=cms.InputTag(src), type=cms.string(vtype),
+                          categories=cms.vstring(*categories), scale=cms.double(scale),
+                          dropProbability=cms.double(dropProbability), seedSalt=cms.uint32(seedSalt))
+
+
+def _jerc(src, R, j, vtype, direction):
+    return cms.EDProducer('PATJetJERCProducer', src=cms.InputTag(src), type=cms.string(vtype),
                           direction=cms.string(direction), correctionFile=cms.string(j['correctionFile']),
                           jesKey=cms.string(j['jesKey']), jerScaleFactorKey=cms.string(j['jerScaleFactorKey']),
                           jerScaleFactorUncertaintyKey=cms.string(j['jerScaleFactorUncertaintyKey']),
                           jerResolutionKey=cms.string(j['jerResolutionKey']), rho=cms.InputTag(j['rho']),
-                          genJets=cms.InputTag(j['genJets']), jetR=cms.double(R), categories=cms.vstring(*categories),
-                          scale=cms.double(scale), dropProbability=cms.double(dropProbability),
-                          seedSalt=cms.uint32(seedSalt))
+                          genJets=cms.InputTag(j['genJets']), jetR=cms.double(R), seedSalt=cms.uint32(j['jerSeedSalt']))
 
 
 RETAG_TAGGERS = dict(GlobalParT=('RecoBTag.ONNXRuntime.pfGlobalParticleTransformerAK8_cff',
@@ -86,16 +88,20 @@ def _jec(spec, isMC):
     return cms.EDProducer('PATJetJECProducer', src=cms.InputTag(spec['src']), rho=cms.InputTag(j['rho']),
                           correctionFile=cms.string(j['correctionFile']),
                           key=cms.string(j['mcKey'] if isMC else j['dataKey']), uncKey=cms.string(''),
-                          jetIdVersion=cms.string(''), sortByPt=cms.bool(False))
+                          jetIdFile=cms.string(''), jetIdType=cms.string(''), sortByPt=cms.bool(False))
 
 
 def _translator(spec, src):
     t, level, mode = spec['translator'], spec['level'], spec['mode']
     src = cms.InputTag(src)
     if mode == 'pat' and level == 'reco':
+        # A jet whose MiniAOD daughters were dropped can pass ptMin after JEC and JER; the back-to-back selection
+        # sees it through emptyJets.
         return cms.EDProducer('PATJetToEECJetProducer', src=src, applyPuppiWeights=cms.bool(t['applyPuppiWeights']),
                               puppiValueMap=cms.InputTag(t['puppiValueMap']),
-                              jetIdVersion=cms.string(t['jetIdVersion']), ptMin=cms.double(t['ptMin']))
+                              jetIdFile=cms.string(t['jetId']['correctionFile']),
+                              jetIdType=cms.string(t['jetId']['type']), ptMin=cms.double(t['ptMin']),
+                              allowNoDaughters=cms.bool(True))
     if mode == 'pat':
         return cms.EDProducer('GenJetToEECJetProducer', src=src, ptMin=cms.double(t['ptMin']))
     return cms.EDProducer('ReclusterEECJetProducer', src=src, algorithm=cms.string(t['algorithm']),
@@ -109,9 +115,10 @@ def backToBackFlag(label, channel):
     return label + 'BackToBack' + channel
 
 
-def _backToBack(process, task, jets, vetoes, b2b, vetoDR, tableName):
+def _backToBack(process, task, jets, vetoes, b2b, vetoDR, tableName, emptyJets, jetCuts):
     """Per channel of b2b ({channel: {flag, objects, dPhiMin, asymmetryMax}}), BackToBackSelector on `jets` with the
-    channel's veto flags; returns the label of the collection of the jets selected by any channel."""
+    channel's veto flags, blocked by a leading jet of `emptyJets` without constituents that passes the pt, eta and ID
+    `jetCuts`; returns the label of the collection of the jets selected by any channel."""
     missing = sorted(set(b2b) - set(vetoes))
     if missing:
         raise ValueError('%s: back-to-back channels %s need jet cleaning (veto flags)' % (jets, missing))
@@ -124,7 +131,10 @@ def _backToBack(process, task, jets, vetoes, b2b, vetoDR, tableName):
         _add(process, task, backToBackFlag(jets, ch),
              cms.EDProducer('BackToBackSelector', src=cms.InputTag(jets), vetoFlags=cms.InputTag(overlap, ch),
                             objects=cms.InputTag(b['objects']), flag=cms.InputTag(b['flag']),
-                            dPhiMin=cms.double(b['dPhiMin']), asymmetryMax=cms.double(b['asymmetryMax'])))
+                            dPhiMin=cms.double(b['dPhiMin']), asymmetryMax=cms.double(b['asymmetryMax']),
+                            emptyJets=cms.InputTag(emptyJets), vetoObjects=cms.InputTag(vetoes[ch]),
+                            vetoDR=cms.double(vetoDR), ptMin=cms.double(jetCuts['ptMin']),
+                            absEtaMax=cms.double(jetCuts['absEtaMax']), idMask=cms.uint32(jetCuts['idMask'])))
     out = _add(process, task, jets + 'B2B',
                cms.EDProducer('EECJetMaskSelector', src=cms.InputTag(jets), channels=cms.vstring(*b2b),
                               masks=cms.VInputTag(*[cms.InputTag(backToBackFlag(jets, c), 'jets') for c in b2b])))
@@ -172,15 +182,29 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
     if 'jec' in spec and not (spec['level'] == 'reco' and spec['mode'] == 'pat'):
         raise ValueError('%s: jec needs reco MiniAOD (pat) jets' % label)
     tagged = _retag(process, label, spec, task)
+    genFlavour = None
+    if spec['level'] == 'gen' and spec['mode'] == 'pat':
+        # Gen-jet flavour as for NanoAOD GenJetAK8 (PhysicsTools/NanoAOD jetMC_cff), with this collection's radius.
+        partons = _add(process, task, label + 'Partons',
+                       cms.EDProducer('HadronAndPartonSelector', src=cms.InputTag('generator'),
+                                      particles=cms.InputTag('prunedGenParticles'), partonMode=cms.string('Auto'),
+                                      fullChainPhysPartons=cms.bool(True)))
+        genFlavour = _add(process, task, label + 'FlavourInfos',
+                          cms.EDProducer('JetFlavourClustering', jets=cms.InputTag(spec['src']),
+                                         bHadrons=cms.InputTag(partons, 'bHadrons'),
+                                         cHadrons=cms.InputTag(partons, 'cHadrons'),
+                                         partons=cms.InputTag(partons, 'physicsPartons'),
+                                         leptons=cms.InputTag(partons, 'leptons'), jetAlgorithm=cms.string('AntiKt'),
+                                         rParam=cms.double(R), ghostRescaling=cms.double(1e-18),
+                                         hadronFlavourHasPriority=cms.bool(False)))
     jetSrc = _add(process, task, label + 'JEC', _jec(spec, isMC)) if 'jec' in spec else spec['src']
-    rawLabel = _add(process, task, label + 'Raw', _translator(spec, jetSrc))
 
     def tail(name, start, jc, cc):
         c = _add(process, task, label + name + 'Const', _constSelector(start, cc))
         out = _add(process, task, label + name, _jetSelector(c, jc, (), spec['cleaningDR']))
         vetoes = vetoSrcs or {}
         if backToBack and name == '':
-            out = _backToBack(process, task, out, vetoes, backToBack, spec['cleaningDR'], spec['table']['name'])
+            out = _backToBack(process, task, out, vetoes, backToBack, spec['cleaningDR'], spec['table']['name'], start, jc)
         if vetoes:
             # Jets are kept; each channel's overlap flags feed veto<ch> columns and the channel's aggregators.
             _add(process, task, out + 'VetoTable',
@@ -194,6 +218,11 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
         pset = lambda vs: cms.VPSet(*[cms.PSet(name=cms.string(v['name']), expr=cms.string(v['expr']),
                                                type=cms.string(v['type']), doc=cms.string(v['doc']),
                                                precision=cms.int32(v['precision'])) for v in vs if isMC or not v['mcOnly']])
+        if name == '' and spec['level'] == 'gen' and spec['mode'] == 'pat':
+            _add(process, task, out + 'MCTable',
+                 cms.EDProducer('EECGenJetMCTableProducer', src=cms.InputTag(out),
+                                jetFlavourInfos=cms.InputTag(genFlavour), genParticles=cms.InputTag('prunedGenParticles'),
+                                name=cms.string(spec['table']['name']), dRMax=cms.double(R)))
         extra = spec['table'].get('extraVariables', [])
         taggedVars = spec['retag']['variables'] if tagged else []
         if name == '' and (extra or taggedVars):
@@ -203,26 +232,29 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
                                 taggedJets=cms.InputTag(tagged or ''), taggedVariables=pset(taggedVars)))
         return out
 
-    def jer(src, direction):
-        return _variation(src, R, jerc, 'jer', direction=direction, seedSalt=jerc['jerSeedSalt'])
+    def jer(name, src, direction):
+        return _add(process, task, label + name + 'JER', _jerc(src, R, jerc, 'jer', direction))
 
-    nominalStart = _add(process, task, label + 'JER', jer(rawLabel, 'nominal')) if canJERC else rawLabel
+    def translate(name, src):
+        return _add(process, task, label + name + 'Raw', _translator(spec, src))
+
+    nominalStart = translate('', jer('', jetSrc, 'nominal') if canJERC else jetSrc)
     result = {'': tail('', nominalStart, spec['jetCuts'], spec['constituentCuts'])}
 
     for name, v in variations.items():
         v = dict(v)
         t = v.pop('type')
         if t == 'jes':
-            j = _add(process, task, label + name + 'JES', _variation(rawLabel, R, jerc, 'jes', direction=v['direction']))
-            start = _add(process, task, label + name + 'JER', jer(j, 'nominal'))
+            j = _add(process, task, label + name + 'JES', _jerc(jetSrc, R, jerc, 'jes', v['direction']))
+            start = translate(name, jer(name, j, 'nominal'))
         elif t == 'jer':
-            start = _add(process, task, label + name + 'JER', jer(rawLabel, v['direction']))
+            start = translate(name, jer(name, jetSrc, v['direction']))
         elif t == 'constScale':
             start = _add(process, task, label + name + 'Var',
-                         _variation(nominalStart, R, jerc, t, categories=v['categories'], scale=v['scale']))
+                         _variation(nominalStart, t, categories=v['categories'], scale=v['scale']))
         elif t == 'constDrop':
             start = _add(process, task, label + name + 'Var',
-                         _variation(nominalStart, R, jerc, t, categories=v['categories'],
+                         _variation(nominalStart, t, categories=v['categories'],
                                     dropProbability=v['dropProbability'], seedSalt=v['seedSalt']))
         elif t == 'cuts':
             jc = dict(spec['jetCuts'], **v.get('jetCuts', {}))

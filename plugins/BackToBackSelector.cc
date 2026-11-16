@@ -7,9 +7,13 @@
 #include "SRothman/JetSetup/interface/JetTools.h"
 
 #include <algorithm>
+#include <optional>
 #include <vector>
 
 // One channel's back-to-back requirement (jetsetup::selectBackToBack) against the highest-pt candidate in `objects`.
+// If `emptyJets` is set, a jet of that collection without constituents (daughters dropped in MiniAOD) passing the
+// pt, eta and ID cuts and farther than vetoDR from every `vetoObjects` candidate blocks the selection when it would
+// lead (jetsetup::leadingEmptyJetPt).
 // Products: bool = channel flag AND a jet selected; std::vector<bool> "jets", aligned with src, true for that jet.
 class BackToBackSelector : public edm::global::EDProducer<> {
 public:
@@ -19,9 +23,18 @@ public:
         objects_(consumes(cfg.getParameter<edm::InputTag>("objects"))),
         flag_(consumes(cfg.getParameter<edm::InputTag>("flag"))),
         passPut_(produces()),
-        jetsPut_(produces("jets")) {
+        jetsPut_(produces("jets")),
+        vetoDR_(cfg.getParameter<double>("vetoDR")) {
     cuts_.dPhiMin = cfg.getParameter<double>("dPhiMin");
     cuts_.asymmetryMax = cfg.getParameter<double>("asymmetryMax");
+    const auto empty = cfg.getParameter<edm::InputTag>("emptyJets");
+    if (!empty.label().empty()) {
+      emptyJets_ = consumes(empty);
+      vetoObjects_ = consumes(cfg.getParameter<edm::InputTag>("vetoObjects"));
+      jetCuts_.ptMin = cfg.getParameter<double>("ptMin");
+      jetCuts_.absEtaMax = cfg.getParameter<double>("absEtaMax");
+      jetCuts_.idMask = cfg.getParameter<unsigned>("idMask");
+    }
   }
 
   static void fillDescriptions(edm::ConfigurationDescriptions& descriptions) {
@@ -34,6 +47,13 @@ public:
     desc.add<edm::InputTag>("flag", edm::InputTag("Zmumu"))->setComment("the channel's event flag");
     desc.add<double>("dPhiMin", 2.8);
     desc.add<double>("asymmetryMax", 0.3);
+    desc.add<edm::InputTag>("emptyJets", edm::InputTag(""))
+        ->setComment("jets before the jet selection (translator output); empty: no blocking by jets without constituents");
+    desc.add<edm::InputTag>("vetoObjects", edm::InputTag(""))->setComment("the channel's selected objects (jet cleaning)");
+    desc.add<double>("vetoDR", 0.8);
+    desc.add<double>("ptMin", 0.0)->setComment("jet cuts applied to emptyJets");
+    desc.add<double>("absEtaMax", 1e9);
+    desc.add<unsigned>("idMask", 0);
     descriptions.addWithDefaultLabel(desc);
   }
 
@@ -45,7 +65,14 @@ public:
       if (!v || o.pt() > v->pt())
         v = &o;
     if (event.get(flag_) && v) {
-      if (const auto i = jetsetup::selectBackToBack(jets, event.get(vetoed_), v->pt(), v->phi(), cuts_))
+      double blocking = 0;
+      if (emptyJets_) {
+        std::vector<std::pair<double, double>> veto;
+        for (const auto& o : event.get(*vetoObjects_))
+          veto.emplace_back(o.eta(), o.phi());
+        blocking = jetsetup::leadingEmptyJetPt(event.get(*emptyJets_), jetCuts_, veto, vetoDR_);
+      }
+      if (const auto i = jetsetup::selectBackToBack(jets, event.get(vetoed_), v->pt(), v->phi(), cuts_, blocking))
         selected[*i] = true;
     }
     const bool pass = std::find(selected.begin(), selected.end(), true) != selected.end();
@@ -60,7 +87,11 @@ private:
   const edm::EDGetTokenT<bool> flag_;
   const edm::EDPutTokenT<bool> passPut_;
   const edm::EDPutTokenT<std::vector<bool>> jetsPut_;
+  const double vetoDR_;
+  std::optional<edm::EDGetTokenT<srothman::EECJetCollection>> emptyJets_;
+  std::optional<edm::EDGetTokenT<edm::View<reco::Candidate>>> vetoObjects_;
   jetsetup::BackToBackCuts cuts_;
+  jetsetup::JetCuts jetCuts_;
 };
 
 DEFINE_FWK_MODULE(BackToBackSelector);

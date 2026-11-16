@@ -8,6 +8,7 @@
 #include "FWCore/Utilities/interface/Exception.h"
 #include "SRothman/DataFormats/interface/EECJet.h"
 #include "SRothman/JetSetup/interface/JetTools.h"
+#include "SRothman/JetSetup/plugins/JetId.h"
 
 #include "correction.h"
 
@@ -21,7 +22,7 @@ namespace {
 
   const std::string kHeader = "from FWCore.TestProcessor.TestProcess import *\nprocess = TestProcess()\n";
   const std::string kJME =
-      "/cvmfs/cms-griddata.cern.ch/cat/metadata/JME/Run3-22EFGSep23-Summer22EE-NanoAODv12/latest/fatJet_jerc.json.gz";
+      "/cvmfs/cms-griddata.cern.ch/cat/metadata/JME/Run3-22EFGSep23-Summer22EE-NanoAODv12/2026-06-05/fatJet_jerc.json.gz";
 
   srothman::EECParticle part(double px, double py, double pz, int q, int pdg) {
     return {px, py, pz, std::sqrt(px * px + py * py + pz * pz), static_cast<std::int8_t>(q), pdg, 1.0f, 0};
@@ -103,68 +104,105 @@ TEST_CASE("EECConstituentSelector keeps jets and filters constituents", "[module
   CHECK(out[2].constituents.empty());
 }
 
-TEST_CASE("EECJetVariationProducer jes matches correctionlib", "[modules][variation]") {
-  auto cset = correction::CorrectionSet::from_file(kJME);
-  auto unc = cset->at("Summer22EE_22Sep2023_V4_MC_Total_AK8PFPuppi");
-  for (std::string dir : {"up", "down"}) {
-    edm::test::TestProcessor::Config config{kHeader +
-                                            "process.toTest = cms.EDProducer('EECJetVariationProducer', src = "
-                                            "cms.InputTag('jets'), type = cms.string('jes'), direction = cms.string('" +
-                                            dir + "'))\nprocess.moduleToTest(process.toTest)\n"};
-    auto put = config.produces<EECJetCollection>("jets");
+namespace {
+  // pat::Jets with srcIdx at the pt, eta and phi of jets(). pat::Jet does not let a test add correction levels, so
+  // the raw momentum and energy fractions after scaleEnergy are checked on MiniAOD (JetSetup/test/validation).
+  std::vector<pat::Jet> patJets() {
+    const auto e = jets();
+    std::vector<pat::Jet> v(e.size());
+    for (std::size_t i = 0; i < e.size(); ++i) {
+      v[i].setP4(reco::LeafCandidate::PolarLorentzVector(e[i].pt, e[i].eta, e[i].phi, e[i].mass + 1));
+      v[i].addUserInt("srcIdx", e[i].srcIdx);
+    }
+    return v;
+  }
+
+  std::string jercConfig(const std::string& type, const std::string& dir, unsigned salt = 0) {
+    return kHeader + "process.toTest = cms.EDProducer('PATJetJERCProducer', src = cms.InputTag('pat'), type = "
+                     "cms.string('" + type + "'), direction = cms.string('" + dir +
+           "'), rho = cms.InputTag('rho'), genJets = cms.InputTag('gen'), jetR = cms.double(0.8), seedSalt = "
+           "cms.uint32(" + std::to_string(salt) + "))\nprocess.moduleToTest(process.toTest)\n";
+  }
+
+  std::vector<pat::Jet> runJERC(const std::string& type, const std::string& dir, const std::vector<pat::Jet>& in,
+                                const std::vector<reco::LeafCandidate>& gen, unsigned salt = 0, double rho = 20.0) {
+    edm::test::TestProcessor::Config config{jercConfig(type, dir, salt)};
+    auto putP = config.produces<std::vector<pat::Jet>>("pat");
+    auto putR = config.produces<double>("rho");
+    auto putG = config.produces<std::vector<reco::LeafCandidate>>("gen");
     edm::test::TestProcessor tester(config);
-    const auto in = jets();
-    auto ev = tester.test(std::make_pair(put, std::make_unique<EECJetCollection>(in)));
-    const auto& out = *ev.get<EECJetCollection>();
+    auto ev = tester.test(std::make_pair(putP, std::make_unique<std::vector<pat::Jet>>(in)),
+                          std::make_pair(putR, std::make_unique<double>(rho)),
+                          std::make_pair(putG, std::make_unique<std::vector<reco::LeafCandidate>>(gen)));
+    return *ev.get<std::vector<pat::Jet>>();
+  }
+}  // namespace
+
+TEST_CASE("PATJetJERCProducer jes matches correctionlib", "[modules][variation]") {
+  auto unc = correction::CorrectionSet::from_file(kJME)->at("Summer22EE_22Sep2023_V4_MC_Total_AK8PFPuppi");
+  const auto in = patJets();
+  for (std::string dir : {"up", "down"}) {
+    const auto out = runJERC("jes", dir, in, {});
     REQUIRE(out.size() == in.size());
     for (std::size_t i = 0; i < in.size(); ++i) {
-      const double u = unc->evaluate({in[i].eta, in[i].pt});
+      const double u = unc->evaluate({in[i].eta(), in[i].pt()});
       CHECK(u > 0.001);
       const double f = dir == "up" ? 1 + u : 1 - u;
-      CHECK(out[i].pt == Approx(in[i].pt * f).epsilon(1e-12));
-      CHECK(out[i].mass == Approx(in[i].mass * f).epsilon(1e-12));
-      CHECK(out[i].constituents.size() == in[i].constituents.size());
-      if (!out[i].constituents.empty())
-        CHECK(out[i].constituents[0].px == in[i].constituents[0].px);
+      CHECK(out[i].pt() == Approx(in[i].pt() * f).epsilon(1e-9));
+      CHECK(out[i].mass() == Approx(in[i].mass() * f).epsilon(1e-9));
+      CHECK(!out[i].hasUserFloat("jerFactor"));
     }
   }
 }
 
-TEST_CASE("EECJetVariationProducer jer: matched jets use the hybrid formula", "[modules][variation]") {
+TEST_CASE("PATJetJERCProducer jer: matched jets use the hybrid formula", "[modules][variation]") {
   auto cset = correction::CorrectionSet::from_file(kJME);
   auto sfC = cset->at("Summer22EE_22Sep2023_JRV2_MC_ScaleFactor_AK8PFPuppi");
   auto uncC = cset->at("Summer22EE_22Sep2023_JRV2_MC_SFUncertainty_AK8PFPuppi");
   auto resC = cset->at("Summer22EE_22Sep2023_JRV2_MC_PtResolution_AK8PFPuppi");
   const double rho = 20.0;
+  const auto in = patJets();
+  // Gen jet close to jet 0 (dR 0.05, pt 440); none near jets 1 and 2.
+  std::vector<reco::LeafCandidate> gen(1);
+  gen[0].setP4(reco::LeafCandidate::PolarLorentzVector(440, 0.33, 0.24, 85));
   for (std::string dir : {"nominal", "up", "down"}) {
-    edm::test::TestProcessor::Config config{kHeader +
-                                            "process.toTest = cms.EDProducer('EECJetVariationProducer', src = "
-                                            "cms.InputTag('jets'), type = cms.string('jer'), direction = cms.string('" +
-                                            dir +
-                                            "'), rho = cms.InputTag('rho'), genJets = cms.InputTag('gen'), jetR = "
-                                            "cms.double(0.8))\nprocess.moduleToTest(process.toTest)\n"};
-    auto putJ = config.produces<EECJetCollection>("jets");
-    auto putR = config.produces<double>("rho");
-    auto putG = config.produces<std::vector<reco::LeafCandidate>>("gen");
-    edm::test::TestProcessor tester(config);
-    const auto in = jets();
-    // Gen jet close to jet 0 (dR 0.05, pt 440); none near jets 1 and 2.
-    std::vector<reco::LeafCandidate> gen(1);
-    gen[0].setP4(reco::LeafCandidate::PolarLorentzVector(440, 0.33, 0.24, 85));
-    auto ev = tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(in)),
-                          std::make_pair(putR, std::make_unique<double>(rho)),
-                          std::make_pair(putG, std::make_unique<std::vector<reco::LeafCandidate>>(gen)));
-    const auto& out = *ev.get<EECJetCollection>();
-    const double u = uncC->evaluate({in[0].eta, in[0].pt});
+    const auto out = runJERC("jer", dir, in, gen, 0, rho);
+    const double u = uncC->evaluate({in[0].eta(), in[0].pt()});
     REQUIRE(u > 0.001);
-    const double sf = sfC->evaluate({in[0].eta, in[0].pt}) * (dir == "up" ? 1 + u : dir == "down" ? 1 - u : 1.0);
-    REQUIRE(resC->evaluate({in[0].eta, in[0].pt, rho}) * 3 * 450 > 10);  // the match criterion holds
-    CHECK(out[0].pt == Approx(in[0].pt * (1 + (sf - 1) * (450 - 440.0) / 450)).epsilon(1e-9));
+    const double sf = sfC->evaluate({in[0].eta(), in[0].pt()}) * (dir == "up" ? 1 + u : dir == "down" ? 1 - u : 1.0);
+    REQUIRE(resC->evaluate({in[0].eta(), in[0].pt(), rho}) * 3 * 450 > 10);  // the match criterion holds
     CHECK(sf > 1.0);  // otherwise the matched formula would not move the jet
-    for (std::size_t i = 0; i < in.size(); ++i)
-      CHECK(out[i].jerFactor == Approx(out[i].pt / in[i].pt).epsilon(1e-12));
-    CHECK(out[0].jerFactor != 1.0);
+    CHECK(out[0].pt() == Approx(in[0].pt() * (1 + (sf - 1) * (450 - 440.0) / 450)).epsilon(1e-9));
+    for (std::size_t i = 0; i < in.size(); ++i) {
+      CHECK(out[i].userFloat("jerFactor") == Approx(out[i].pt() / in[i].pt()).epsilon(1e-6));
+      CHECK(out[i].eta() == Approx(in[i].eta()).epsilon(1e-12));
+    }
+    CHECK(out[0].userFloat("jerFactor") != 1.0f);
   }
+}
+
+TEST_CASE("PATJetJERCProducer jer: seeded by event, srcIdx and seedSalt; jerFactor accumulates",
+          "[modules][variation]") {
+  const auto in = patJets();
+  const auto a = runJERC("jer", "nominal", in, {}), b = runJERC("jer", "nominal", in, {}),
+             c = runJERC("jer", "nominal", in, {}, 7);
+  for (std::size_t i = 0; i < in.size(); ++i) {
+    CHECK(a[i].pt() == b[i].pt());
+    CHECK(a[i].pt() != c[i].pt());
+  }
+  CHECK(a[1].pt() != in[1].pt());  // SF > 1: an unmatched jet is smeared
+  // The seed follows srcIdx, not the position: swapping jets 0 and 1 swaps their factors.
+  std::vector<pat::Jet> swapped = {in[1], in[0], in[2]};
+  const auto s = runJERC("jer", "nominal", swapped, {});
+  CHECK(s[0].userFloat("jerFactor") == a[1].userFloat("jerFactor"));
+  CHECK(s[1].userFloat("jerFactor") == a[0].userFloat("jerFactor"));
+  // A second JER step multiplies the stored factor; a JES step leaves it.
+  const auto twice = runJERC("jer", "nominal", a, {}, 3);
+  CHECK(twice[1].userFloat("jerFactor") ==
+        Approx(a[1].userFloat("jerFactor") * twice[1].pt() / a[1].pt()).epsilon(1e-6));
+  const auto shifted = runJERC("jes", "up", a, {});
+  CHECK(shifted[1].userFloat("jerFactor") == a[1].userFloat("jerFactor"));
+  CHECK(shifted[1].pt() != a[1].pt());
 }
 
 TEST_CASE("EECJetVariationProducer constScale and constDrop", "[modules][variation]") {
@@ -200,66 +238,6 @@ TEST_CASE("EECJetVariationProducer constScale and constDrop", "[modules][variati
                                        "cms.vstring('gluon'))\nprocess.moduleToTest(process.toTest)\n"};
   bad.produces<EECJetCollection>("jets");
   CHECK_THROWS_AS(edm::test::TestProcessor(bad), cms::Exception);
-}
-
-namespace {
-  // Unmatched-jet JER smearing of jets() for one seedSalt.
-  EECJetCollection smearUnmatched(unsigned salt) {
-    edm::test::TestProcessor::Config config{
-        kHeader +
-        "process.toTest = cms.EDProducer('EECJetVariationProducer', src = cms.InputTag('jets'), type = "
-        "cms.string('jer'), direction = cms.string('nominal'), rho = cms.InputTag('rho'), genJets = "
-        "cms.InputTag('gen'), seedSalt = cms.uint32(" +
-        std::to_string(salt) + "))\nprocess.moduleToTest(process.toTest)\n"};
-    auto putJ = config.produces<EECJetCollection>("jets");
-    auto putR = config.produces<double>("rho");
-    auto putG = config.produces<std::vector<reco::LeafCandidate>>("gen");
-    edm::test::TestProcessor tester(config);
-    auto ev = tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(jets())),
-                          std::make_pair(putR, std::make_unique<double>(15.0)),
-                          std::make_pair(putG, std::make_unique<std::vector<reco::LeafCandidate>>()));
-    return *ev.get<EECJetCollection>();
-  }
-}  // namespace
-
-TEST_CASE("EECJetVariationProducer jer smearing depends only on event, jet and seedSalt", "[modules][variation]") {
-  const auto a = smearUnmatched(0), b = smearUnmatched(0), c = smearUnmatched(7);
-  const auto in = jets();
-  for (std::size_t i = 0; i < in.size(); ++i) {
-    CHECK(a[i].pt == b[i].pt);
-    CHECK(a[i].pt != c[i].pt);
-  }
-  // With SF > 1 an unmatched jet is smeared.
-  CHECK(a[1].pt != in[1].pt);
-  CHECK(a[1].jerFactor == Approx(a[1].pt / in[1].pt).epsilon(1e-12));
-}
-
-TEST_CASE("EECJetVariationProducer: jerFactor accumulates and other types leave it", "[modules][variation]") {
-  auto in = jets();
-  in[0].jerFactor = 1.5;  // as after an earlier JER step
-  edm::test::TestProcessor::Config config{
-      kHeader +
-      "process.toTest = cms.EDProducer('EECJetVariationProducer', src = cms.InputTag('jets'), type = "
-      "cms.string('jer'), direction = cms.string('nominal'), rho = cms.InputTag('rho'), genJets = "
-      "cms.InputTag('gen'))\nprocess.moduleToTest(process.toTest)\n"};
-  auto putJ = config.produces<EECJetCollection>("jets");
-  auto putR = config.produces<double>("rho");
-  auto putG = config.produces<std::vector<reco::LeafCandidate>>("gen");
-  edm::test::TestProcessor tester(config);
-  auto ev = tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(in)),
-                        std::make_pair(putR, std::make_unique<double>(15.0)),
-                        std::make_pair(putG, std::make_unique<std::vector<reco::LeafCandidate>>()));
-  const auto& out = *ev.get<EECJetCollection>();
-  CHECK(out[0].jerFactor == Approx(1.5 * out[0].pt / in[0].pt).epsilon(1e-12));
-  edm::test::TestProcessor::Config jes{
-      kHeader +
-      "process.toTest = cms.EDProducer('EECJetVariationProducer', src = cms.InputTag('jets'), type = "
-      "cms.string('jes'), direction = cms.string('up'))\nprocess.moduleToTest(process.toTest)\n"};
-  auto putJ2 = jes.produces<EECJetCollection>("jets");
-  edm::test::TestProcessor tester2(jes);
-  auto ev2 = tester2.test(std::make_pair(putJ2, std::make_unique<EECJetCollection>(in)));
-  CHECK(ev2.get<EECJetCollection>()->at(0).jerFactor == 1.5);
-  CHECK(ev2.get<EECJetCollection>()->at(0).pt != in[0].pt);
 }
 
 TEST_CASE("EECJetTableProducer", "[modules][table]") {
@@ -352,7 +330,7 @@ TEST_CASE("EECJetExtensionTableProducer: configuration errors", "[modules][table
 
 TEST_CASE("PATJetJECProducer: re-applied compound JEC, JES uncertainty, pt order", "[modules][jec]") {
   const std::string file =
-      "/cvmfs/cms-griddata.cern.ch/cat/metadata/JME/Run3-22EFGSep23-Summer22EE-NanoAODv12/latest/jet_jerc.json.gz";
+      "/cvmfs/cms-griddata.cern.ch/cat/metadata/JME/Run3-22EFGSep23-Summer22EE-NanoAODv12/2026-06-05/jet_jerc.json.gz";
   const std::string key = "Summer22EE_22Sep2023_V4_MC_L1L2L3Res_AK4PFPuppi",
                     unc = "Summer22EE_22Sep2023_V4_MC_Total_AK4PFPuppi";
   edm::test::TestProcessor::Config config{
@@ -360,7 +338,7 @@ TEST_CASE("PATJetJECProducer: re-applied compound JEC, JES uncertainty, pt order
       "process.toTest = cms.EDProducer('PATJetJECProducer', src = cms.InputTag('pat'), rho = cms.InputTag('rho'), "
       "correctionFile = cms.string('" +
       file + "'), key = cms.string('" + key + "'), uncKey = cms.string('" + unc +
-      "'), jetIdVersion = cms.string(''), sortByPt = cms.bool(True))\nprocess.moduleToTest(process.toTest)\n"};
+      "'), jetIdFile = cms.string(''), jetIdType = cms.string(''), sortByPt = cms.bool(True))\nprocess.moduleToTest(process.toTest)\n"};
   auto putP = config.produces<std::vector<pat::Jet>>("pat");
   auto putR = config.produces<double>("rho");
   edm::test::TestProcessor tester(config);
@@ -394,14 +372,14 @@ TEST_CASE("PATJetJECProducer: re-applied compound JEC, JES uncertainty, pt order
 
 TEST_CASE("PATJetJECProducer: sortByPt false keeps the source order", "[modules][jec]") {
   const std::string file =
-      "/cvmfs/cms-griddata.cern.ch/cat/metadata/JME/Run3-22EFGSep23-Summer22EE-NanoAODv12/latest/fatJet_jerc.json.gz";
+      "/cvmfs/cms-griddata.cern.ch/cat/metadata/JME/Run3-22EFGSep23-Summer22EE-NanoAODv12/2026-06-05/fatJet_jerc.json.gz";
   const std::string key = "Summer22EE_22Sep2023_V4_MC_L1L2L3Res_AK8PFPuppi";
   edm::test::TestProcessor::Config config{
       kHeader +
       "process.toTest = cms.EDProducer('PATJetJECProducer', src = cms.InputTag('pat'), rho = cms.InputTag('rho'), "
       "correctionFile = cms.string('" +
       file + "'), key = cms.string('" + key +
-      "'), uncKey = cms.string(''), jetIdVersion = cms.string(''), sortByPt = cms.bool(False))\n"
+      "'), uncKey = cms.string(''), jetIdFile = cms.string(''), jetIdType = cms.string(''), sortByPt = cms.bool(False))\n"
       "process.moduleToTest(process.toTest)\n"};
   auto putP = config.produces<std::vector<pat::Jet>>("pat");
   auto putR = config.produces<double>("rho");
@@ -428,14 +406,14 @@ TEST_CASE("PATJetJECProducer: sortByPt false keeps the source order", "[modules]
 
 TEST_CASE("PATJetJECProducer: data keys take the run number", "[modules][jec]") {
   const std::string file =
-      "/cvmfs/cms-griddata.cern.ch/cat/metadata/JME/Run3-22EFGSep23-Summer22EE-NanoAODv12/latest/jet_jerc.json.gz";
+      "/cvmfs/cms-griddata.cern.ch/cat/metadata/JME/Run3-22EFGSep23-Summer22EE-NanoAODv12/2026-06-05/jet_jerc.json.gz";
   const std::string key = "Summer22EE_22Sep2023_V4_DATA_L1L2L3Res_AK4PFPuppi";
   edm::test::TestProcessor::Config config{
       kHeader +
       "process.toTest = cms.EDProducer('PATJetJECProducer', src = cms.InputTag('pat'), rho = cms.InputTag('rho'), "
       "correctionFile = cms.string('" +
       file + "'), key = cms.string('" + key +
-      "'), uncKey = cms.string(''), jetIdVersion = cms.string(''), sortByPt = cms.bool(False))\n"
+      "'), uncKey = cms.string(''), jetIdFile = cms.string(''), jetIdType = cms.string(''), sortByPt = cms.bool(False))\n"
       "process.moduleToTest(process.toTest)\n"};
   auto putP = config.produces<std::vector<pat::Jet>>("pat");
   auto putR = config.produces<double>("rho");
@@ -560,6 +538,47 @@ TEST_CASE("BackToBackSelector: highest-pt object, channel flag, veto flags", "[m
   CHECK(run({false, false, false}, true, {}) == std::make_pair(false, std::vector<bool>{false, false, false}));
 }
 
+TEST_CASE("BackToBackSelector: a leading jet without constituents blocks the selection", "[modules][b2b]") {
+  edm::test::TestProcessor::Config config{
+      kHeader +
+      "process.toTest = cms.EDProducer('BackToBackSelector', src = cms.InputTag('jets'), vetoFlags = "
+      "cms.InputTag('veto'), objects = cms.InputTag('objects'), flag = cms.InputTag('flag'), dPhiMin = "
+      "cms.double(2.8), asymmetryMax = cms.double(0.3), emptyJets = cms.InputTag('raw'), vetoObjects = "
+      "cms.InputTag('leptons'), vetoDR = cms.double(0.8), ptMin = cms.double(200), absEtaMax = cms.double(2.4), "
+      "idMask = cms.uint32(3))\nprocess.moduleToTest(process.toTest)\n"};
+  auto putJ = config.produces<EECJetCollection>("jets");
+  auto putV = config.produces<std::vector<bool>>("veto");
+  auto putO = config.produces<std::vector<reco::LeafCandidate>>("objects");
+  auto putF = config.produces<bool>("flag");
+  auto putR = config.produces<EECJetCollection>("raw");
+  auto putL = config.produces<std::vector<reco::LeafCandidate>>("leptons");
+  edm::test::TestProcessor tester(config);
+  std::vector<reco::LeafCandidate> objs(1), leptons(1);
+  objs[0].setP4(reco::LeafCandidate::PolarLorentzVector(400, 0.0, -2.9, 91));
+  leptons[0].setP4(reco::LeafCandidate::PolarLorentzVector(200, -1.0, -2.9, 0));
+  // jets()[0] (pt 450, phi 0.2) is the back-to-back jet; the raw collection adds an empty jet.
+  auto run = [&](double emptyPt, double emptyEta, double emptyPhi) {
+    auto raw = jets();
+    EECJet e;
+    e.pt = emptyPt;
+    e.eta = emptyEta;
+    e.phi = emptyPhi;
+    e.jetIdBits = 3;
+    raw.push_back(e);
+    auto ev = tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(jets())),
+                          std::make_pair(putV, std::make_unique<std::vector<bool>>(3, false)),
+                          std::make_pair(putO, std::make_unique<std::vector<reco::LeafCandidate>>(objs)),
+                          std::make_pair(putF, std::make_unique<bool>(true)),
+                          std::make_pair(putR, std::make_unique<EECJetCollection>(raw)),
+                          std::make_pair(putL, std::make_unique<std::vector<reco::LeafCandidate>>(leptons)));
+    return *ev.get<bool>();
+  };
+  CHECK(run(440, 0.0, 1.5));         // the empty jet is softer than jet 0
+  CHECK_FALSE(run(460, 0.0, 1.5));   // it would lead
+  CHECK(run(460, -1.0, -2.6));       // it overlaps the lepton, so the channel ignores it
+  CHECK(run(460, 2.6, 1.5));         // outside |eta| < 2.4
+}
+
 TEST_CASE("EECJetMaskSelector and EECJetFlagTableProducer", "[modules][b2b]") {
   {
     edm::test::TestProcessor::Config config{
@@ -603,4 +622,139 @@ TEST_CASE("EECJetMaskSelector and EECJetFlagTableProducer", "[modules][b2b]") {
   CHECK(col(t, "b2bZmumu", 2) == 1);
   CHECK_THROWS(tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(jets())),
                            std::make_pair(putF, std::make_unique<std::vector<bool>>(std::vector<bool>{true}))));
+}
+
+namespace {
+  const std::string kJMEDir = "/cvmfs/cms-griddata.cern.ch/cat/metadata/JME/Run3-22EFGSep23-Summer22EE-NanoAODv12/2026-06-05/";
+
+  // A PF pat::Jet with the given energy fractions and multiplicities (no JEC levels: fractions are of its energy).
+  pat::Jet pfJet(double pt, double eta, double phi, const jetsetup::JetIdInputs& f) {
+    const reco::LeafCandidate::PolarLorentzVector p4(pt, eta, phi, 5);
+    reco::PFJet::Specific s;
+    const double e = p4.energy();
+    s.mChargedHadronEnergy = f.chHEF * e;
+    s.mNeutralHadronEnergy = f.neHEF * e;
+    s.mChargedEmEnergy = f.chEmEF * e;
+    s.mNeutralEmEnergy = f.neEmEF * e;
+    s.mMuonEnergy = f.muEF * e;
+    s.mChargedMultiplicity = f.chMultiplicity;
+    s.mNeutralMultiplicity = f.neMultiplicity;
+    return pat::Jet(reco::PFJet(reco::Particle::LorentzVector(p4), reco::Particle::Point(), s));
+  }
+
+  jetsetup::JetIdInputs goodJet(double eta = 0.5) { return {eta, 0.5, 0.2, 0.1, 0.1, 0.0, 10, 5}; }
+}  // namespace
+
+TEST_CASE("JetId: JME correctionlib criteria, including where PFJetIDSelectionFunctor differs", "[modules][jetid]") {
+  const jetsetup::JetId id(kJMEDir + "jetid.json.gz", "AK8PUPPI");
+  CHECK(id.bits(goodJet()) == 3u);
+  auto f = goodJet();
+  f.neHEF = 0.95;  // JME: < 0.99 for both; CMSSW_15_0_22 functor TightLepVeto keeps < 0.90
+  f.chHEF = 0.3;
+  CHECK(id.bits(f) == 3u);
+  f = goodJet();
+  f.muEF = 0.85;
+  f.chHEF = 0.2;
+  CHECK(id.bits(f) == 1u);
+  f = goodJet();
+  f.chEmEF = 0.85;
+  f.chHEF = 0.02;
+  f.neHEF = 0.02;
+  f.neEmEF = 0.05;
+  CHECK(id.bits(f) == 1u);
+  f = goodJet(2.65);  // lepton veto still applies for 2.6 <= |eta| < 2.7 (not in the functor)
+  f.chEmEF = 0.85;
+  f.chHEF = 0.02;
+  f.neHEF = 0.02;
+  f.neEmEF = 0.05;
+  CHECK(id.bits(f) == 1u);
+  f = goodJet();
+  f.chHEF = 0.005;
+  CHECK(id.bits(f) == 0u);
+  f = goodJet();
+  f.neEmEF = 0.95;
+  CHECK(id.bits(f) == 0u);
+  f = goodJet();
+  f.chMultiplicity = 0;
+  CHECK(id.bits(f) == 0u);
+  f = goodJet();  // multiplicity = charged + neutral >= 2
+  f.chMultiplicity = 1;
+  f.neMultiplicity = 1;
+  CHECK(id.bits(f) == 3u);
+  f.neMultiplicity = 0;
+  CHECK(id.bits(f) == 0u);
+  CHECK(jetsetup::JetId("", "AK8PUPPI").bits(goodJet()) == 0u);
+}
+
+TEST_CASE("PATJetJECProducer: jetId from the correctionlib jet ID on raw fractions", "[modules][jec][jetid]") {
+  edm::test::TestProcessor::Config config{
+      kHeader +
+      "process.toTest = cms.EDProducer('PATJetJECProducer', src = cms.InputTag('pat'), rho = cms.InputTag('rho'), "
+      "correctionFile = cms.string('" +
+      kJMEDir + "jet_jerc.json.gz'), key = cms.string('Summer22EE_22Sep2023_V4_MC_L1L2L3Res_AK4PFPuppi'), "
+      "uncKey = cms.string(''), jetIdFile = cms.string('" +
+      kJMEDir +
+      "jetid.json.gz'), jetIdType = cms.string('AK4PUPPI'), sortByPt = cms.bool(False))\n"
+      "process.moduleToTest(process.toTest)\n"};
+  auto putP = config.produces<std::vector<pat::Jet>>("pat");
+  auto putR = config.produces<double>("rho");
+  edm::test::TestProcessor tester(config);
+  auto mu = goodJet();
+  mu.muEF = 0.85;
+  mu.chHEF = 0.2;
+  std::vector<pat::Jet> raw{pfJet(80, 0.5, 0.1, goodJet()), pfJet(70, -0.3, 2.0, mu)};
+  for (auto& j : raw)
+    j.setJetArea(0.5);
+  auto ev = tester.test(std::make_pair(putP, std::make_unique<std::vector<pat::Jet>>(raw)),
+                        std::make_pair(putR, std::make_unique<double>(20.0)));
+  const auto& out = *ev.get<std::vector<pat::Jet>>();
+  REQUIRE(out.size() == 2);
+  // Corrected by more than 6%: muEF of the corrected energy (0.85 / c < 0.8) would pass the lepton veto.
+  REQUIRE(out[1].pt() / 70 > 0.85 / 0.8);
+  CHECK(out[0].userInt("jetId") == 3);
+  CHECK(out[1].userInt("jetId") == 1);
+}
+
+TEST_CASE("JetVetoMapFlagProducer: event veto from selected jets in vetoed bins", "[modules][vetomap]") {
+  const std::string file = kJMEDir + "jetvetomaps.json.gz", key = "Summer22EE_23Sep2023_RunEFG_V1";
+  auto map = correction::CorrectionSet::from_file(file)->at(key);
+  double vEta = 99, vPhi = 0, oEta = 99, oPhi = 0;
+  for (double eta = -2.3; eta < 2.3 && (vEta == 99 || oEta == 99); eta += 0.05)
+    for (double phi = -3.1; phi < 3.1; phi += 0.05) {
+      const bool vetoed = map->evaluate({std::string("jetvetomap"), eta, phi}) != 0;
+      if (vetoed && vEta == 99)
+        vEta = eta, vPhi = phi;
+      if (!vetoed && oEta == 99)
+        oEta = eta, oPhi = phi;
+    }
+  REQUIRE(vEta != 99);
+  REQUIRE(oEta != 99);
+  edm::test::TestProcessor::Config config{
+      kHeader + "process.toTest = cms.EDProducer('JetVetoMapFlagProducer', src = cms.InputTag('pat'), "
+                "correctionFile = cms.string('" +
+      file + "'), key = cms.string('" + key +
+      "'), mapType = cms.string('jetvetomap'), ptMin = cms.double(15), emFractionMax = cms.double(0.9), "
+      "idMask = cms.uint32(2))\nprocess.moduleToTest(process.toTest)\n"};
+  auto putP = config.produces<std::vector<pat::Jet>>("pat");
+  edm::test::TestProcessor tester(config);
+  auto run = [&](std::vector<pat::Jet> v) {
+    return *tester.test(std::make_pair(putP, std::make_unique<std::vector<pat::Jet>>(std::move(v)))).get<bool>();
+  };
+  auto jet = [](double pt, double eta, double phi, int id, double emFraction) {
+    auto f = goodJet(eta);
+    f.chEmEF = emFraction / 2;
+    f.neEmEF = emFraction / 2;
+    f.chHEF = 0.9 - emFraction > 0.05 ? 0.9 - emFraction : 0.05;
+    f.neHEF = 0.0;
+    auto j = pfJet(pt, eta, phi, f);
+    j.addUserInt("jetId", id);
+    return j;
+  };
+  CHECK(run({}));
+  CHECK(run({jet(50, oEta, oPhi, 3, 0.2)}));
+  CHECK(!run({jet(50, oEta, oPhi, 3, 0.2), jet(50, vEta, vPhi, 3, 0.2)}));
+  CHECK(!run({jet(15.5, vEta, vPhi, 2, 0.2)}));
+  CHECK(run({jet(15, vEta, vPhi, 3, 0.2)}));    // pt > ptMin required
+  CHECK(run({jet(50, vEta, vPhi, 1, 0.2)}));    // no TightLeptonVeto
+  CHECK(run({jet(50, vEta, vPhi, 3, 0.92)}));   // electromagnetic jet
 }
