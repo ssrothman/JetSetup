@@ -1,6 +1,7 @@
 #include "catch.hpp"
 
 #include "SRothman/JetSetup/interface/Axes.h"
+#include "SRothman/JetSetup/interface/TruthAxis.h"
 
 #include <cmath>
 #include <set>
@@ -70,4 +71,35 @@ TEST_CASE("winner-take-all axis follows the winning branch, not the hardest part
   }
   CHECK_THROWS_AS(jetsetup::wtaAxis(j, "antikt"), std::invalid_argument);
   CHECK(jetsetup::wtaAxis(EECJet{}, "ca").E == 0.0);
+}
+
+TEST_CASE("truth axis: hadronic boson, parton status and matching priority", "[axes][truth]") {
+  using namespace jetsetup;
+  CHECK(isHadronicBoson(23, {1, -1}, false));
+  CHECK(isHadronicBoson(-24, {2, -1}, false));
+  CHECK(isHadronicBoson(25, {5, -5}, false));
+  CHECK(isHadronicBoson(22, {2, -2}, true));
+  CHECK_FALSE(isHadronicBoson(22, {2, -2}, false));  // shower photon
+  CHECK_FALSE(isHadronicBoson(23, {13, -13}, true));
+  CHECK_FALSE(isHadronicBoson(23, {23}, true));      // not the last copy
+  CHECK_FALSE(isHadronicBoson(25, {24, -24}, true));  // H -> WW: the W are the hadronic bosons
+  CHECK_FALSE(isHadronicBoson(1, {1, 21}, true));
+
+  CHECK(partonStatus(2, 23, true, 23) == kTruthDecayQuark);
+  CHECK(partonStatus(-5, 23, true, 25) == kTruthDecayQuark);
+  CHECK(partonStatus(21, 23, true, 2) == kTruthParton);
+  CHECK(partonStatus(2, 21, true, 2212) == kTruthNone);  // incoming
+  CHECK(partonStatus(2, 71, false, 2) == kTruthNone);    // not hard process
+  CHECK(partonStatus(6, 23, true, 21) == kTruthNone);
+  CHECK(partonStatus(13, 23, true, 23) == kTruthNone);
+
+  const std::vector<TruthCandidate> c{{0.0, 0.05, kTruthParton},
+                                      {0.0, 0.5, kTruthBoson},
+                                      {0.0, 0.3, kTruthBoson},
+                                      {0.0, -0.02, kTruthDecayQuark},
+                                      {0.0, 0.01, kTruthNone}};
+  CHECK(truthMatch(0, 0, c, 0.8) == 2);   // a boson beats nearer partons
+  CHECK(truthMatch(0, 0, c, 0.2) == 3);   // no boson in range: nearest parton, kTruthNone ignored
+  CHECK(truthMatch(0, 0, c, 0.01) == -1);
+  CHECK(truthMatch(0, 2 * M_PI - 0.01, {{0.0, 0.3, kTruthBoson}}, 0.4) == 0);  // phi wraps
 }

@@ -10,6 +10,7 @@
 #include "SRothman/DataFormats/interface/EECJet.h"
 #include "SRothman/JetSetup/interface/Axes.h"
 #include "SRothman/JetSetup/interface/JetTools.h"
+#include "SRothman/JetSetup/interface/TruthAxis.h"
 #include "correction.h"
 
 #include <cmath>
@@ -25,7 +26,9 @@
 //   trimming  sum of the trimmed subjets (no corrections).
 //   wta       the winner-take-all axis (algorithm ca or kt).
 //   recoil    phi = phi of the first channel's boson (recoilFlags/recoilObjects, in order) + pi, eta = jet eta.
-//   truth     the last-copy W/Z with a quark or gluon daughter (genParticles) nearest to the jet within truthDRMax.
+//   truth     (genParticles) the nearest hadronic gamma/Z/W/H within truthDRMax (status 0), else the nearest outgoing
+//             hard-process quark or gluon within truthDRMax: status 1 if from a boson decay, 3 otherwise
+//             (jetsetup::isHadronicBoson, partonStatus, truthMatch).
 class EECJetAxisProducer : public edm::global::EDProducer<> {
 public:
   explicit EECJetAxisProducer(const edm::ParameterSet& cfg)
@@ -125,11 +128,24 @@ public:
       if (event.get(recoilFlags_[c]) && !objs.empty())
         recoilPhi = objs[0].phi() + M_PI;
     }
-    std::vector<const reco::GenParticle*> bosons;
+    std::vector<const reco::GenParticle*> truth;
+    std::vector<jetsetup::TruthCandidate> truthCands;
     if (genParticles_)
-      for (const auto& p : event.get(*genParticles_))
-        if (isHadronicVBoson(p))
-          bosons.push_back(&p);
+      for (const auto& p : event.get(*genParticles_)) {
+        std::vector<int> dau;
+        for (std::size_t d = 0; d < p.numberOfDaughters(); ++d)
+          dau.push_back(p.daughter(d)->pdgId());
+        auto st = jetsetup::isHadronicBoson(p.pdgId(), dau, p.statusFlags().fromHardProcess())
+                      ? jetsetup::kTruthBoson
+                      : jetsetup::partonStatus(p.pdgId(),
+                                               p.status(),
+                                               p.statusFlags().isHardProcess(),
+                                               p.numberOfMothers() ? p.mother(0)->pdgId() : 0);
+        if (st != jetsetup::kTruthNone) {
+          truth.push_back(&p);
+          truthCands.push_back({p.eta(), p.phi(), st});
+        }
+      }
 
     auto out = std::make_unique<srothman::EECJetCollection>(event.get(src_));
     for (auto& j : *out) {
@@ -160,13 +176,10 @@ public:
           if (recoilPhi)
             ax = fromPtEtaPhiM(j.pt, j.eta, *recoilPhi, j.mass, 0);
         } else {  // truth
-          double best = truthDRMax_;
-          for (const auto* b : bosons) {
-            const double dR = reco::deltaR(j.eta, j.phi, b->eta(), b->phi());
-            if (dR < best) {
-              best = dR;
-              ax = {b->px(), b->py(), b->pz(), b->energy(), 0};
-            }
+          const int k = jetsetup::truthMatch(j.eta, j.phi, truthCands, truthDRMax_);
+          if (k >= 0) {
+            const auto* t = truth[k];
+            ax = {t->px(), t->py(), t->pz(), t->energy(), truthCands[k].status};
           }
         }
         j.axes.push_back(ax);
@@ -186,18 +199,6 @@ private:
   static srothman::EECAxis fromPtEtaPhiM(double pt, double eta, double phi, double m, std::uint8_t status) {
     const double px = pt * std::cos(phi), py = pt * std::sin(phi), pz = pt * std::sinh(eta);
     return {px, py, pz, std::sqrt(px * px + py * py + pz * pz + m * m), status};
-  }
-
-  static bool isHadronicVBoson(const reco::GenParticle& p) {
-    const int id = std::abs(p.pdgId());
-    if ((id != 23 && id != 24) || !p.isLastCopy())
-      return false;
-    for (std::size_t d = 0; d < p.numberOfDaughters(); ++d) {
-      const int did = std::abs(p.daughter(d)->pdgId());
-      if ((did >= 1 && did <= 6) || did == 21)
-        return true;
-    }
-    return false;
   }
 
   // JEC, then (MC) the hybrid JER of the JEC-corrected subjet; seeded per (event, jet srcIdx, subjet index).
