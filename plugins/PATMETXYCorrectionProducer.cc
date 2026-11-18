@@ -54,7 +54,7 @@ public:
     const auto& met = event.get(met_).at(0);
     double npv = 0;
     for (const auto& v : event.get(vertices_))
-      if (!v.isFake() && v.ndof() > ndofMin_ && std::abs(v.z()) < absZMax_ && v.position().Rho() < rhoMax_)
+      if (!v.isFake() && v.ndof() > ndofMin_ && std::abs(v.z()) <= absZMax_ && v.position().Rho() <= rhoMax_)
         ++npv;
     auto eval = [&](const std::string& what) {
       return corr_->evaluate({what, metType_, epoch_, dtmc_, variation_, met.pt(), met.phi(), npv});
