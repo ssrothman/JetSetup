@@ -1,4 +1,4 @@
-<bin name="testSRothmanJetSetup" file="test_main.cc,test_jettools.cc">
+<bin name="testSRothmanJetSetup" file="test_main.cc,test_jettools.cc,test_axes.cc">
   <use name="catch2"/>
   <use name="SRothman/JetSetup"/>
 </bin>

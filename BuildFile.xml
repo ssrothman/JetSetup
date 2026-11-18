@@ -1,4 +1,6 @@
 <use name="SRothman/DataFormats"/>
+<use name="fastjet"/>
+<use name="fastjet-contrib"/>
 <export>
   <lib name="1"/>
 </export>

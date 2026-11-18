@@ -4,12 +4,15 @@
 #include "FWCore/Framework/interface/global/EDProducer.h"
 #include "FWCore/ParameterSet/interface/ConfigurationDescriptions.h"
 #include "FWCore/ParameterSet/interface/ParameterSetDescription.h"
+#include "FWCore/Utilities/interface/Exception.h"
 #include "SRothman/JetSetup/interface/JetTools.h"
 
+#include <algorithm>
 #include <cmath>
 
 // NanoAOD tables: "<name>" (one row per jet) and, if writeConstituents, "<name>Constituents" (iJet, pt, eta,
 // phi, E, charge, pdgId, puppiWeight, srcIdx; momenta after PUPPI weighting and variations).
+// axisNames: one name per EECJet::axes entry, written as <name>{Pt,Eta,Phi,Mass,Status}; empty: no axis columns.
 class EECJetTableProducer : public edm::global::EDProducer<> {
 public:
   explicit EECJetTableProducer(const edm::ParameterSet& cfg)
@@ -18,6 +21,7 @@ public:
         doc_(cfg.getParameter<std::string>("doc")),
         writeConstituents_(cfg.getParameter<bool>("writeConstituents")),
         precision_(cfg.getParameter<int>("precision")),
+        axisNames_(cfg.getParameter<std::vector<std::string>>("axisNames")),
         jetPut_(produces()) {
     if (writeConstituents_)
       constPut_ = produces("constituents");
@@ -30,6 +34,7 @@ public:
     desc.add<std::string>("doc", "");
     desc.add<bool>("writeConstituents", false);
     desc.add<int>("precision", -1)->setComment("mantissa bits of the float columns; -1 = full float");
+    desc.add<std::vector<std::string>>("axisNames", {});
     descriptions.addWithDefaultLabel(desc);
   }
 
@@ -43,6 +48,9 @@ public:
     std::vector<std::int16_t> cq;
     std::vector<std::int32_t> cpdg;
     std::vector<std::uint32_t> csrc;
+    const std::size_t nAx = axisNames_.size();
+    std::vector<std::vector<float>> axPt(nAx), axEta(nAx), axPhi(nAx), axMass(nAx);
+    std::vector<std::vector<std::uint8_t>> axStatus(nAx);
     for (std::size_t k = 0; k < jets.size(); ++k) {
       const auto& j = jets[k];
       pt.push_back(j.pt);
@@ -53,6 +61,18 @@ public:
       srcIdx.push_back(j.srcIdx);
       id.push_back(j.jetIdBits);
       nConst.push_back(j.constituents.size());
+      if (nAx && j.axes.size() != nAx)
+        throw cms::Exception("JetSetup") << "EECJetTableProducer " << name_ << ": jet has " << j.axes.size()
+                                         << " axes, axisNames has " << nAx;
+      for (std::size_t a = 0; a < nAx; ++a) {
+        const auto& x = j.axes[a];
+        const double t = std::hypot(x.px, x.py);
+        axPt[a].push_back(t);
+        axEta[a].push_back(t > 0 ? std::asinh(x.pz / t) : (x.pz >= 0 ? 1e10 : -1e10));
+        axPhi[a].push_back(std::atan2(x.py, x.px));
+        axMass[a].push_back(std::sqrt(std::max(x.E * x.E - t * t - x.pz * x.pz, 0.0)));
+        axStatus[a].push_back(x.status);
+      }
       if (!writeConstituents_)
         continue;
       for (const auto& c : j.constituents) {
@@ -78,6 +98,14 @@ public:
     jt->addColumn<std::uint32_t>("srcIdx", srcIdx, "index in the source jet collection");
     jt->addColumn<std::uint8_t>("jetId", id, "bit 0: tight, bit 1: tightLepVeto, bit 2: no PF specific in MiniAOD (fails both)");
     jt->addColumn<std::uint32_t>("nConstituents", nConst, "number of constituents (after selection)");
+    for (std::size_t a = 0; a < nAx; ++a) {
+      const auto& n = axisNames_[a];
+      jt->addColumn<float>(n + "Pt", axPt[a], "pt of axis " + n, precision_);
+      jt->addColumn<float>(n + "Eta", axEta[a], "eta of axis " + n, precision_);
+      jt->addColumn<float>(n + "Phi", axPhi[a], "phi of axis " + n, precision_);
+      jt->addColumn<float>(n + "Mass", axMass[a], "mass of axis " + n, precision_);
+      jt->addColumn<std::uint8_t>(n + "Status", axStatus[a], "status of axis " + n + " (EECJetAxisProducer)");
+    }
     event.put(jetPut_, std::move(jt));
     if (writeConstituents_) {
       auto ct = std::make_unique<nanoaod::FlatTable>(iJet.size(), name_ + "Constituents", false);
@@ -100,6 +128,7 @@ private:
   const std::string name_, doc_;
   const bool writeConstituents_;
   const int precision_;
+  const std::vector<std::string> axisNames_;
   const edm::EDPutTokenT<nanoaod::FlatTable> jetPut_;
   edm::EDPutTokenT<nanoaod::FlatTable> constPut_;
 };

@@ -110,6 +110,35 @@ def _translator(spec, src):
                           puppiValueMap=cms.InputTag(t['puppiValueMap']), dropAbsPdgIds=cms.vint32(*t['dropAbsPdgIds']))
 
 
+def _axes(spec, src, isMC, backToBack):
+    """EECJetAxisProducer for spec['axes']; recoil axes use the backToBack channels' flags and bosons, in order."""
+    a = spec['axes']
+    jec, jer = a.get('subjetJec'), a.get('subjetJer') if isMC else None
+    keys = {'softDrop': ('beta', 'zcut', 'R0', 'corrected'), 'trimming': ('Rsub', 'fcut'), 'wta': ('algorithm',),
+            'recoil': (), 'truth': ()}
+    def pset(d):
+        typ = {float: cms.double, bool: cms.bool, str: cms.string, int: cms.double}
+        return cms.PSet(type=cms.string(d['type']), **{k: typ[type(d[k])](d[k]) for k in keys[d['type']]})
+    recoil = backToBack or {}
+    if any(d['type'] == 'recoil' for d in a['definitions']) and not recoil:
+        raise ValueError('%s: recoil axes need the back-to-back channels' % spec['src'])
+    return cms.EDProducer('EECJetAxisProducer', src=cms.InputTag(src),
+                          axes=cms.VPSet(*[pset(d) for d in a['definitions']]),
+                          jecFile=cms.string(jec['correctionFile'] if jec else ''),
+                          jecKey=cms.string((jec['mcKey'] if isMC else jec['dataKey']) if jec else ''),
+                          jerFile=cms.string(jer['correctionFile'] if jer else ''),
+                          jerScaleFactorKey=cms.string(jer['scaleFactorKey'] if jer else ''),
+                          jerResolutionKey=cms.string(jer['resolutionKey'] if jer else ''),
+                          genSubjets=cms.InputTag(jer['genSubjets'] if jer else ''),
+                          jerR=cms.double(jer['R'] if jer else 0.4),
+                          jerSeedSalt=cms.uint32(jer['seedSalt'] if jer else 0),
+                          rho=cms.InputTag(jec['rho'] if jec else 'fixedGridRhoFastjetAll'),
+                          recoilFlags=cms.VInputTag(*[b['flag'] for b in recoil.values()]),
+                          recoilObjects=cms.VInputTag(*[b['objects'] for b in recoil.values()]),
+                          genParticles=cms.InputTag('prunedGenParticles' if isMC else ''),
+                          truthDRMax=cms.double(spec['R']))
+
+
 def backToBackFlag(label, channel):
     """Label of the bool product: `channel` passes and has a back-to-back jet in the collection `label`."""
     return label + 'BackToBack' + channel
@@ -158,6 +187,10 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
     jets jerc {correctionFile, jesKey, jerScaleFactorKey,
     jerScaleFactorUncertaintyKey, jerResolutionKey, rho, genJets, jerSeedSalt} and variations {name: {type, ...}}.
     JER smearing (nominal) is applied to reco 'pat' jets in MC only.
+    axes {definitions [{name, type, ...}], subjetJec {correctionFile, mcKey, dataKey, rho}, subjetJer {correctionFile,
+    scaleFactorKey, resolutionKey, genSubjets, R, seedSalt} (both reco only; JER in MC only)}:
+    EECJetAxisProducer on the translated nominal jets (all constituents), written as <name>* columns of the nominal
+    table only.
     backToBack {channel: {flag, objects, dPhiMin, asymmetryMax}}: only the jets selected by these channels'
     BackToBackSelector (labels backToBackFlag(label, channel)) are kept, tabled and returned (nominal chain only).
     """
@@ -211,10 +244,11 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
                  cms.EDProducer('EECJetOverlapProducer', src=cms.InputTag(out), channels=cms.vstring(*vetoes),
                                 vetoSrcs=cms.VInputTag(*vetoes.values()), vetoDR=cms.double(spec['cleaningDR']),
                                 name=cms.string(spec['table']['name'] + name)))
+        axisNames = [d['name'] for d in spec['axes']['definitions']] if name == '' and 'axes' in spec else []
         _add(process, task, out + 'Table',
              cms.EDProducer('EECJetTableProducer', src=cms.InputTag(out), name=cms.string(spec['table']['name'] + name),
                             doc=cms.string(''), writeConstituents=cms.bool(writeConstituents),
-                            precision=cms.int32(spec['table']['precision'])))
+                            precision=cms.int32(spec['table']['precision']), axisNames=cms.vstring(*axisNames)))
         pset = lambda vs: cms.VPSet(*[cms.PSet(name=cms.string(v['name']), expr=cms.string(v['expr']),
                                                type=cms.string(v['type']), doc=cms.string(v['doc']),
                                                precision=cms.int32(v['precision'])) for v in vs if isMC or not v['mcOnly']])
@@ -239,7 +273,10 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
         return _add(process, task, label + name + 'Raw', _translator(spec, src))
 
     nominalStart = translate('', jer('', jetSrc, 'nominal') if canJERC else jetSrc)
-    result = {'': tail('', nominalStart, spec['jetCuts'], spec['constituentCuts'])}
+    # Variations start from the jets before the axes, so their tables carry no axis columns.
+    nominalAxes = (_add(process, task, label + 'Axes', _axes(spec, nominalStart, isMC, backToBack)) if 'axes' in spec
+                   else nominalStart)
+    result = {'': tail('', nominalAxes, spec['jetCuts'], spec['constituentCuts'])}
 
     for name, v in variations.items():
         v = dict(v)
