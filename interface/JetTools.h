@@ -55,6 +55,25 @@ namespace jetsetup {
                                               double objPhi,
                                               const BackToBackCuts& c,
                                               double blockingPt = 0);
+  // ---- extra-jet veto (back-to-back channels) ----
+  struct ExtraJetCuts {
+    double alphaMax = -1;  // negative: no veto; 0: any jet passing the other cuts vetoes
+    double ptMin = 0;      // pt > ptMin
+    double absEtaMax = 1e9;
+    double dRJet = 0;     // ignore jets with dR < dRJet from the selected jet
+    double dRLepton = 0;  // ignore jets with dR < dRLepton from any lepton
+  };
+  struct Kinematics {
+    double pt, eta, phi;
+  };
+  // True if an `extra` jet with pt > ptMin and |eta| < absEtaMax, at dR >= dRJet from (jetEta, jetPhi) and >= dRLepton
+  // from every lepton (eta, phi), has pt >= alphaMax * objPt; always false for alphaMax < 0.
+  bool extraJetVeto(const std::vector<Kinematics>& extra,
+                    double jetEta,
+                    double jetPhi,
+                    const std::vector<std::pair<double, double>>& leptons,
+                    double objPt,
+                    const ExtraJetCuts& c);
   // Highest pt among the jets without constituents (MiniAOD jets whose daughters were dropped) that pass the pt, eta
   // and ID cuts of c (not minConstituents) and lie at dR >= vetoDR from every (eta, phi) of vetoEtaPhi; 0 if none.
   double leadingEmptyJetPt(const srothman::EECJetCollection& jets,

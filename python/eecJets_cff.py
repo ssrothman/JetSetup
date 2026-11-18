@@ -145,7 +145,8 @@ def backToBackFlag(label, channel):
 
 
 def _backToBack(process, task, jets, vetoes, b2b, vetoDR, tableName, emptyJets, jetCuts):
-    """Per channel of b2b ({channel: {flag, objects, dPhiMin, asymmetryMax}}), BackToBackSelector on `jets` with the
+    """Per channel of b2b ({channel: {flag, objects, dPhiMin, asymmetryMax, extraJetAlphaMax, extraJets: {src, ptMin,
+    absEtaMax, dRJet, dRLepton}}}), BackToBackSelector on `jets` with the
     channel's veto flags, blocked by a leading jet of `emptyJets` without constituents that passes the pt, eta and ID
     `jetCuts`; returns the label of the collection of the jets selected by any channel."""
     missing = sorted(set(b2b) - set(vetoes))
@@ -161,6 +162,12 @@ def _backToBack(process, task, jets, vetoes, b2b, vetoDR, tableName, emptyJets, 
              cms.EDProducer('BackToBackSelector', src=cms.InputTag(jets), vetoFlags=cms.InputTag(overlap, ch),
                             objects=cms.InputTag(b['objects']), flag=cms.InputTag(b['flag']),
                             dPhiMin=cms.double(b['dPhiMin']), asymmetryMax=cms.double(b['asymmetryMax']),
+                            extraJetAlphaMax=cms.double(b['extraJetAlphaMax']),
+                            extraJets=cms.InputTag(b['extraJets']['src']),
+                            extraJetPtMin=cms.double(b['extraJets']['ptMin']),
+                            extraJetAbsEtaMax=cms.double(b['extraJets']['absEtaMax']),
+                            extraJetDRJet=cms.double(b['extraJets']['dRJet']),
+                            extraJetDRLepton=cms.double(b['extraJets']['dRLepton']),
                             emptyJets=cms.InputTag(emptyJets), vetoObjects=cms.InputTag(vetoes[ch]),
                             vetoDR=cms.double(vetoDR), ptMin=cms.double(jetCuts['ptMin']),
                             absEtaMax=cms.double(jetCuts['absEtaMax']), idMask=cms.uint32(jetCuts['idMask'])))

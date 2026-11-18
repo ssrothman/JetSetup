@@ -162,6 +162,28 @@ TEST_CASE("selectBackToBack: leading non-vetoed jet, delta phi and asymmetry", "
   CHECK_FALSE(selectBackToBack({jet(400, 0.2), jet(390, 3.1)}, {false, false}, 400, 0.0, c));
 }
 
+TEST_CASE("extraJetVeto: pt, eta, overlap with the selected jet and the leptons, alpha", "[jettools][b2b]") {
+  ExtraJetCuts c{0.3, 20, 2.4, 1.2, 0.4};
+  // Selected jet at (0, 0), V pt 400 (alpha * pt_V = 120), one lepton at (1.0, 2.0).
+  const std::vector<std::pair<double, double>> lep{{1.0, 2.0}};
+  auto veto = [&](Kinematics e) { return extraJetVeto({e}, 0.0, 0.0, lep, 400, c); };
+  CHECK(veto({130, 0.0, 3.0}));
+  CHECK(veto({120, 0.0, 3.0}));         // threshold inclusive
+  CHECK_FALSE(veto({119, 0.0, 3.0}));
+  CHECK_FALSE(veto({130, 2.4, 3.0}));   // |eta| < 2.4
+  CHECK_FALSE(veto({130, 0.0, 1.19}));  // dR 1.19 from the selected jet
+  CHECK(veto({130, 0.0, 1.21}));
+  CHECK_FALSE(veto({130, 1.0, 2.39}));  // dR 0.39 from the lepton
+  CHECK(veto({130, 1.0, 2.41}));
+  CHECK(extraJetVeto({{119, 0.0, 3.0}, {125, 0.0, -3.0}}, 0.0, 0.0, lep, 400, c));  // any jet
+  c.alphaMax = 0;  // strictest: any jet passing pt > ptMin
+  CHECK(veto({21, 0.0, 3.0}));
+  CHECK_FALSE(veto({20, 0.0, 3.0}));    // pt > ptMin, exclusive
+  c.alphaMax = -1;
+  CHECK_FALSE(veto({1000, 0.0, 3.0}));
+  CHECK_FALSE(extraJetVeto({}, 0.0, 0.0, lep, 400, ExtraJetCuts{0, 20, 2.4, 1.2, 0.4}));
+}
+
 TEST_CASE("selectBackToBack: a higher-pt blocking jet prevents the selection", "[jettools][b2b]") {
   EECJet j;
   j.pt = 450;

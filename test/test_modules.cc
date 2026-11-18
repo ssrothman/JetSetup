@@ -516,7 +516,8 @@ TEST_CASE("BackToBackSelector: highest-pt object, channel flag, veto flags", "[m
       kHeader +
       "process.toTest = cms.EDProducer('BackToBackSelector', src = cms.InputTag('jets'), vetoFlags = "
       "cms.InputTag('veto'), objects = cms.InputTag('objects'), flag = cms.InputTag('flag'), dPhiMin = "
-      "cms.double(2.8), asymmetryMax = cms.double(0.3))\nprocess.moduleToTest(process.toTest)\n"};
+      "cms.double(2.8), asymmetryMax = cms.double(0.3), extraJetAlphaMax = cms.double(-1))\n"
+      "process.moduleToTest(process.toTest)\n"};
   auto putJ = config.produces<EECJetCollection>("jets");
   auto putV = config.produces<std::vector<bool>>("veto");
   auto putO = config.produces<std::vector<reco::LeafCandidate>>("objects");
@@ -541,12 +542,68 @@ TEST_CASE("BackToBackSelector: highest-pt object, channel flag, veto flags", "[m
   CHECK(run({false, false, false}, true, {}) == std::make_pair(false, std::vector<bool>{false, false, false}));
 }
 
+TEST_CASE("BackToBackSelector: extra-jet veto on a separate (AK4) collection", "[modules][b2b]") {
+  auto cfg = [](double alpha, bool withExtra) {
+    return kHeader +
+           "process.toTest = cms.EDProducer('BackToBackSelector', src = cms.InputTag('jets'), vetoFlags = "
+           "cms.InputTag('veto'), objects = cms.InputTag('objects'), flag = cms.InputTag('flag'), dPhiMin = "
+           "cms.double(2.8), asymmetryMax = cms.double(0.3), extraJetAlphaMax = cms.double(" +
+           std::to_string(alpha) + ")" + (withExtra ? ", extraJets = cms.InputTag('ak4')" : "") +
+           ", vetoObjects = cms.InputTag('leptons'), extraJetPtMin = cms.double(20), extraJetAbsEtaMax = "
+           "cms.double(2.4), extraJetDRJet = cms.double(1.2), extraJetDRLepton = cms.double(0.4))\n"
+           "process.moduleToTest(process.toTest)\n";
+  };
+  CHECK_THROWS(edm::test::TestProcessor(edm::test::TestProcessor::Config{cfg(0.3, false)}));
+  const double alpha = GENERATE(-1.0, 0.3);
+  edm::test::TestProcessor::Config config{cfg(alpha, true)};
+  auto putJ = config.produces<EECJetCollection>("jets");
+  auto putV = config.produces<std::vector<bool>>("veto");
+  auto putO = config.produces<std::vector<reco::LeafCandidate>>("objects");
+  auto putF = config.produces<bool>("flag");
+  auto putA = config.produces<std::vector<reco::LeafCandidate>>("ak4");
+  auto putL = config.produces<std::vector<reco::LeafCandidate>>("leptons");
+  edm::test::TestProcessor tester(config);
+  // Object pt 400 at phi -2.9: jet 0 (pt 450, eta 0.3, phi 0.2) is selected; alpha 0.3 -> AK4 jets with pt >= 120 veto.
+  std::vector<reco::LeafCandidate> objs(1), leptons(1);
+  objs[0].setP4(reco::LeafCandidate::PolarLorentzVector(400, 0.0, -2.9, 91));
+  leptons[0].setP4(reco::LeafCandidate::PolarLorentzVector(200, -1.0, -2.9, 0));
+  auto run = [&](double pt, double eta, double phi) {
+    std::vector<reco::LeafCandidate> ak4(1);
+    ak4[0].setP4(reco::LeafCandidate::PolarLorentzVector(pt, eta, phi, 5));
+    auto ev = tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(jets())),
+                          std::make_pair(putV, std::make_unique<std::vector<bool>>(3, true)),
+                          std::make_pair(putO, std::make_unique<std::vector<reco::LeafCandidate>>(objs)),
+                          std::make_pair(putF, std::make_unique<bool>(true)),
+                          std::make_pair(putA, std::make_unique<std::vector<reco::LeafCandidate>>(ak4)),
+                          std::make_pair(putL, std::make_unique<std::vector<reco::LeafCandidate>>(leptons)));
+    return *ev.get<bool>();
+  };
+  // The AK8 jets 1 and 2 are vetoed (lepton overlap flags), except jet 0, so only the AK4 collection can veto.
+  auto runOnlyJet0 = [&](double pt, double eta, double phi) {
+    std::vector<reco::LeafCandidate> ak4(1);
+    ak4[0].setP4(reco::LeafCandidate::PolarLorentzVector(pt, eta, phi, 5));
+    auto ev = tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(jets())),
+                          std::make_pair(putV, std::make_unique<std::vector<bool>>(std::vector<bool>{false, true, true})),
+                          std::make_pair(putO, std::make_unique<std::vector<reco::LeafCandidate>>(objs)),
+                          std::make_pair(putF, std::make_unique<bool>(true)),
+                          std::make_pair(putA, std::make_unique<std::vector<reco::LeafCandidate>>(ak4)),
+                          std::make_pair(putL, std::make_unique<std::vector<reco::LeafCandidate>>(leptons)));
+    return *ev.get<bool>();
+  };
+  CHECK_FALSE(run(130, 0.0, -1.5));  // all AK8 jets vetoed: nothing selected
+  CHECK(runOnlyJet0(119, 0.0, -1.5) == true);
+  CHECK(runOnlyJet0(130, 0.3, 1.0) == true);    // dR 0.8 from jet 0: ignored
+  CHECK(runOnlyJet0(130, -1.0, -2.7) == true);  // dR 0.2 from the lepton: ignored
+  CHECK(runOnlyJet0(130, 0.0, -1.5) == (alpha < 0));
+}
+
 TEST_CASE("BackToBackSelector: a leading jet without constituents blocks the selection", "[modules][b2b]") {
   edm::test::TestProcessor::Config config{
       kHeader +
       "process.toTest = cms.EDProducer('BackToBackSelector', src = cms.InputTag('jets'), vetoFlags = "
       "cms.InputTag('veto'), objects = cms.InputTag('objects'), flag = cms.InputTag('flag'), dPhiMin = "
-      "cms.double(2.8), asymmetryMax = cms.double(0.3), emptyJets = cms.InputTag('raw'), vetoObjects = "
+      "cms.double(2.8), asymmetryMax = cms.double(0.3), extraJetAlphaMax = cms.double(-1), emptyJets = "
+      "cms.InputTag('raw'), vetoObjects = "
       "cms.InputTag('leptons'), vetoDR = cms.double(0.8), ptMin = cms.double(200), absEtaMax = cms.double(2.4), "
       "idMask = cms.uint32(3))\nprocess.moduleToTest(process.toTest)\n"};
   auto putJ = config.produces<EECJetCollection>("jets");

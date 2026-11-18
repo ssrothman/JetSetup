@@ -82,6 +82,26 @@ namespace jetsetup {
     return lead;
   }
 
+  bool extraJetVeto(const std::vector<Kinematics>& extra,
+                    double jetEta,
+                    double jetPhi,
+                    const std::vector<std::pair<double, double>>& leptons,
+                    double objPt,
+                    const ExtraJetCuts& c) {
+    if (c.alphaMax < 0)
+      return false;
+    for (const auto& e : extra) {
+      if (e.pt <= c.ptMin || std::abs(e.eta) >= c.absEtaMax || e.pt < c.alphaMax * objPt ||
+          deltaR(e.eta, e.phi, jetEta, jetPhi) < c.dRJet)
+        continue;
+      if (std::none_of(leptons.begin(), leptons.end(), [&](const auto& l) {
+            return deltaR(e.eta, e.phi, l.first, l.second) < c.dRLepton;
+          }))
+        return true;
+    }
+    return false;
+  }
+
   double leadingEmptyJetPt(const srothman::EECJetCollection& jets,
                            const JetCuts& c,
                            const std::vector<std::pair<double, double>>& vetoEtaPhi,
