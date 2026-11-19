@@ -81,6 +81,34 @@ namespace jetsetup {
                            const std::vector<std::pair<double, double>>& vetoEtaPhi,
                            double vetoDR);
 
+  // ---- event-level (jet-free) particle selection ----
+  struct EventParticle {
+    double pt, eta, phi;
+    int charge;
+    int fromPV;  // pat::PackedCandidate::fromPV(); ignored when EventParticleCuts::minFromPV < 0
+  };
+  struct EventParticleCuts {
+    double absEtaMax = 1e9;
+    int minFromPV = -1;             // charged particles need fromPV >= minFromPV; negative: no cut
+    bool recoilHemisphere = false;  // keep |dphi(particle, boson)| > pi/2 only; nothing without a boson
+  };
+  // Indices of the kept particles, in input order; excluded[i] removes particle i (excluded must be as long as
+  // particles, std::invalid_argument otherwise).
+  std::vector<std::size_t> selectEventParticles(const std::vector<EventParticle>& particles,
+                                                const std::vector<bool>& excluded,
+                                                const EventParticleCuts& c,
+                                                std::optional<double> bosonPhi);
+  struct PackedKinematics {
+    double pt, y, phi;
+    int pdgId;
+  };
+  // pat::PackedGenParticle::pack stores pt as a 16-bit float and the rapidity and phi as int16 (y / 6, phi / 3.2 of
+  // the int16 range), so the same particle can differ by about one quantum between collections. A target matches the
+  // pool entry with the same pdgId whose pt, y and phi agree within 1.5 quanta (pt: 1.5 * 2^-10 relative, at least
+  // 1e-7 GeV for 16-bit subnormals); std::nullopt if there is none or more than one.
+  std::vector<std::optional<std::size_t>> matchPacked(const std::vector<PackedKinematics>& pool,
+                                                      const std::vector<PackedKinematics>& targets);
+
   // ---- constituent selection ----
   struct ConstituentCuts {
     double ptMin = 0;

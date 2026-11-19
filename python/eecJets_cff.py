@@ -182,11 +182,54 @@ def _backToBack(process, task, jets, vetoes, b2b, vetoDR, tableName, emptyJets, 
     return out
 
 
-def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False, task=None, backToBack=None):
+def _eventJets(process, label, spec, excludePtrs, backToBack, writeConstituents, task):
+    """Mode 'event': one pseudo-jet per event (EventEECJetProducer) from spec['src'] candidates, without the particles
+    of the objects in excludePtrs (reco: their source PF candidates; gen: the dressed leptons' daughters), plus the
+    reco candidates of translator extraSrcs (e.g. lostTracks); the
+    recoil-hemisphere mode uses the backToBack channels' flags and bosons, in order. translator constituentDetails adds
+    the packed-candidate columns to the constituent table (reco). No variations, axes, cleaning flags or back-to-back
+    selection."""
+    for k in ('variations', 'axes', 'jec', 'jerc', 'retag'):
+        if spec.get(k):
+            raise ValueError('%s: %s is not available for event collections' % (label, k))
+    t, recoil = spec['translator'], backToBack or {}
+    if t['extraSrcs'] and spec['level'] != 'reco':
+        raise ValueError('%s: extraSrcs need reco candidates' % label)
+    if t['recoilHemisphere'] and not recoil:
+        raise ValueError('%s: recoilHemisphere needs the back-to-back channels' % label)
+    raw = _add(process, task, label + 'Raw',
+               cms.EDProducer('EventEECJetProducer', src=cms.InputTag(spec['src']),
+                              extraSrcs=cms.VInputTag(*t['extraSrcs']),
+                              applyPuppiWeights=cms.bool(t['applyPuppiWeights']),
+                              puppiValueMap=cms.InputTag(t['puppiValueMap']),
+                              dropAbsPdgIds=cms.vint32(*t['dropAbsPdgIds']), absEtaMax=cms.double(t['absEtaMax']),
+                              minFromPV=cms.int32(t['minFromPV']), excludePtrs=cms.VInputTag(*(excludePtrs or [])),
+                              excludeBy=cms.string('sourceCandidates' if spec['level'] == 'reco' else 'daughters'),
+                              recoilHemisphere=cms.bool(t['recoilHemisphere']),
+                              recoilFlags=cms.VInputTag(*([b['flag'] for b in recoil.values()] if t['recoilHemisphere'] else [])),
+                              recoilObjects=cms.VInputTag(*([b['objects'] for b in recoil.values()] if t['recoilHemisphere'] else []))))
+    c = _add(process, task, label + 'Const', _constSelector(raw, spec['constituentCuts']))
+    out = _add(process, task, label, _jetSelector(c, spec['jetCuts'], (), 0.0))
+    _add(process, task, out + 'Table',
+         cms.EDProducer('EECJetTableProducer', src=cms.InputTag(out), name=cms.string(spec['table']['name']),
+                        doc=cms.string(''), writeConstituents=cms.bool(writeConstituents),
+                        precision=cms.int32(spec['table']['precision']), axisNames=cms.vstring()))
+    if t['constituentDetails']:
+        if spec['level'] != 'reco' or not writeConstituents:
+            raise ValueError('%s: constituentDetails needs reco candidates and writeConstituents' % label)
+        _add(process, task, out + 'ConstituentDetailsTable',
+             cms.EDProducer('EECConstituentPackedTableProducer', jets=cms.InputTag(out),
+                            candidates=cms.VInputTag(spec['src'], *t['extraSrcs']), name=cms.string(spec['table']['name']),
+                            precision=cms.int32(spec['table']['precision'])))
+    return out
+
+
+def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False, task=None, backToBack=None,
+              excludePtrs=None):
     """Adds the nominal chain and, in MC, one chain per spec['variations'] entry; returns
     {variationName: final label}, '' = nominal.
 
-    spec keys: level (reco|gen), mode (pat|recluster), src, R, translator, jetCuts, constituentCuts, cleaningDR,
+    spec keys: level (reco|gen), mode (pat|recluster|event; event: see _eventJets), src, R, translator, jetCuts, constituentCuts, cleaningDR,
     table {name, precision, extraVariables (pat-mode reco jets only; nominal table only)}, retag {taggers, vertices,
     secondaryVertices, jecPayload, variables} (pat-mode reco jets only; the taggers run on a copy of src that only feeds
     the retag variables), jec {correctionFile, mcKey, dataKey, rho} (pat-mode reco jets only: the JEC re-applied from the
@@ -201,8 +244,10 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
     backToBack {channel: {flag, objects, dPhiMin, asymmetryMax}}: only the jets selected by these channels'
     BackToBackSelector (labels backToBackFlag(label, channel)) are kept, tabled and returned (nominal chain only).
     """
-    if spec['level'] not in ('reco', 'gen') or spec['mode'] not in ('pat', 'recluster'):
-        raise ValueError('%s: level must be reco|gen and mode pat|recluster' % label)
+    if spec['level'] not in ('reco', 'gen') or spec['mode'] not in ('pat', 'recluster', 'event'):
+        raise ValueError('%s: level must be reco|gen and mode pat|recluster|event' % label)
+    if spec['mode'] == 'event':
+        return {'': _eventJets(process, label, spec, excludePtrs, backToBack, writeConstituents, task)}
     R = spec['R']
     canJERC = spec['level'] == 'reco' and spec['mode'] == 'pat' and isMC
     jerc = spec.get('jerc')

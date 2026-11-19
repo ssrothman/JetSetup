@@ -265,3 +265,60 @@ TEST_CASE("type1Shift: cuts on the full pt, |eta| and the EM fraction", "[met][t
   j.emFraction = 0.89;
   CHECK(type1Shift({j}, c).first == Approx(16 - 9));
 }
+
+TEST_CASE("selectEventParticles", "[jettools]") {
+  using V = std::vector<std::size_t>;
+  SECTION("eta and fromPV (charged only)") {
+    const std::vector<EventParticle> ps = {{5, 2.3, 0, 1, 3}, {5, -2.5, 0, 1, 3}, {5, 0, 0, -1, 0}, {5, 0, 0, 0, 0}};
+    EventParticleCuts c;
+    c.absEtaMax = 2.4;
+    c.minFromPV = 1;
+    CHECK(selectEventParticles(ps, std::vector<bool>(4, false), c, std::nullopt) == V{0, 3});
+    c.minFromPV = -1;
+    CHECK(selectEventParticles(ps, std::vector<bool>(4, false), c, std::nullopt) == V{0, 2, 3});
+  }
+  SECTION("excluded mask") {
+    const std::vector<EventParticle> ps = {{50, 1.0, 1.0, -1, 3}, {50, 1.0, 1.0, 1, 3}, {50, 1.0, 1.01, -1, 3}};
+    EventParticleCuts c;
+    CHECK(selectEventParticles(ps, {true, false, false}, c, std::nullopt) == V{1, 2});
+    CHECK(selectEventParticles(ps, {false, false, true}, c, std::nullopt) == V{0, 1});
+    CHECK_THROWS_AS(selectEventParticles(ps, {false}, c, std::nullopt), std::invalid_argument);
+  }
+  SECTION("recoil hemisphere, across the phi wrap") {
+    const std::vector<EventParticle> ps = {{1, 0, 2.0, 0, 0}, {1, 0, 1.0, 0, 0}, {1, 0, -2.5, 0, 0}};
+    const std::vector<bool> none(3, false);
+    EventParticleCuts c;
+    c.recoilHemisphere = true;
+    CHECK(selectEventParticles(ps, none, c, 0.0) == V{0, 2});
+    const std::vector<EventParticle> wrap = {{1, 0, -1.0, 0, 0}, {1, 0, -3.0, 0, 0}};
+    CHECK(selectEventParticles(wrap, {false, false}, c, 3.0) == V{0});   // |dphi| 2.28 and 0.28
+    CHECK(selectEventParticles(ps, none, c, std::nullopt).empty());
+    c.recoilHemisphere = false;
+    CHECK(selectEventParticles(ps, none, c, std::nullopt) == V{0, 1, 2});
+  }
+}
+
+TEST_CASE("matchPacked", "[jettools]") {
+  const double qy = 6.0 / 32767, qphi = 3.2 / 32767, qpt = std::ldexp(1.0, -10);
+  // pool: an electron; a photon with the same kinematics; an electron 3 rapidity quanta away; two identical photons
+  const std::vector<PackedKinematics> pool = {
+      {40, 1.0, 0.5, 11}, {40, 1.0, 0.5, 22}, {40, 1.0 + 3 * qy, 0.5, 11}, {2, -1.0, 3.0, 22}, {2, -1.0, 3.0, 22}};
+  const auto m = matchPacked(pool, {{40 * (1 + qpt), 1.0 + qy, 0.5 - qphi, 11},   // one quantum off in each
+                                    {40, 1.0, 0.5, 22},
+                                    {40, 1.0, 0.5, -11},
+                                    {2, -1.0, 3.0, 22}});
+  REQUIRE(m.size() == 4);
+  CHECK(m[0] == std::optional<std::size_t>(0));
+  CHECK(m[1] == std::optional<std::size_t>(1));   // pdgId separates the photon from the electron
+  CHECK_FALSE(m[2]);                              // no pdgId -11
+  CHECK_FALSE(m[3]);                              // ambiguous
+  // two quanta off in any one of pt, y, phi: no match
+  const std::vector<PackedKinematics> one = {{40, 1.0, 0.5, 13}};
+  for (const PackedKinematics t : {PackedKinematics{40 * (1 + 2 * qpt), 1.0, 0.5, 13},
+                                   PackedKinematics{40, 1.0 + 2 * qy, 0.5, 13},
+                                   PackedKinematics{40, 1.0, 0.5 + 2 * qphi, 13}})
+    CHECK_FALSE(matchPacked(one, {t})[0]);
+  // phi across the wrap; a 16-bit subnormal pt
+  CHECK(matchPacked({{40, 0, M_PI - 0.5 * qphi, 13}}, {{40, 0, -M_PI + 0.5 * qphi, 13}})[0] == std::optional<std::size_t>(0));
+  CHECK(matchPacked({{1.7e-5, 0, 0, 22}}, {{1.7e-5 + 5e-8, 0, 0, 22}})[0] == std::optional<std::size_t>(0));
+}

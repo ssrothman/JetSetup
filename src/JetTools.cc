@@ -183,4 +183,49 @@ namespace jetsetup {
     return dR < R / 2 && std::abs(pt - genPt) < 3 * resolution * pt;
   }
 
+  std::vector<std::size_t> selectEventParticles(const std::vector<EventParticle>& particles,
+                                                const std::vector<bool>& excluded,
+                                                const EventParticleCuts& c,
+                                                std::optional<double> bosonPhi) {
+    if (excluded.size() != particles.size())
+      throw std::invalid_argument("selectEventParticles: excluded and particles differ in length");
+    std::vector<std::size_t> out;
+    if (c.recoilHemisphere && !bosonPhi)
+      return out;
+    for (std::size_t i = 0; i < particles.size(); ++i) {
+      const auto& p = particles[i];
+      if (excluded[i] || !(std::abs(p.eta) < c.absEtaMax))
+        continue;
+      if (c.minFromPV >= 0 && p.charge != 0 && p.fromPV < c.minFromPV)
+        continue;
+      if (c.recoilHemisphere && !(std::abs(std::remainder(p.phi - *bosonPhi, 2 * M_PI)) > M_PI / 2))
+        continue;
+      out.push_back(i);
+    }
+    return out;
+  }
+
+  std::vector<std::optional<std::size_t>> matchPacked(const std::vector<PackedKinematics>& pool,
+                                                      const std::vector<PackedKinematics>& targets) {
+    constexpr double int16Max = 32767;
+    const double yTol = 1.5 * 6.0 / int16Max, phiTol = 1.5 * 3.2 / int16Max;
+    std::vector<std::optional<std::size_t>> out;
+    for (const auto& t : targets) {
+      const double ptTol = std::max(1.5 * std::ldexp(1.0, -10) * t.pt, 1e-7);
+      std::optional<std::size_t> found;
+      bool unique = true;
+      for (std::size_t i = 0; i < pool.size(); ++i) {
+        const auto& p = pool[i];
+        if (p.pdgId == t.pdgId && std::abs(p.pt - t.pt) < ptTol && std::abs(p.y - t.y) < yTol &&
+            std::abs(std::remainder(p.phi - t.phi, 2 * M_PI)) < phiTol) {
+          if (found)
+            unique = false;
+          found = i;
+        }
+      }
+      out.push_back(unique ? found : std::nullopt);
+    }
+    return out;
+  }
+
 }  // namespace jetsetup
