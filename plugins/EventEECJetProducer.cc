@@ -29,7 +29,7 @@
 //   excludeBy daughters         the objects' daughters (Rivet dressed leptons: the bare lepton and the photons used
 //                               in its dressing), matched to src (packed gen particles) by pdgId and kinematics
 //                               within the MiniAOD packing precision (jetsetup::matchPacked); an unmatched or
-//                               ambiguous daughter is an error
+//                               ambiguous daughter is an error, except one whose pt packs to 0
 // No jet when nothing is kept.
 class EventEECJetProducer : public edm::global::EDProducer<> {
 public:
@@ -102,6 +102,8 @@ public:
           for (std::size_t d = 0; d < o->numberOfDaughters(); ++d) {
             const auto* p = o->daughter(d);
             if (p->status() != 1)   // Rivet ghost tau tags (status 2, momentum x 1e-20) are not particles
+              continue;
+            if (jetsetup::packedPtIsZero(p->pt()))   // its packed copy has pt 0, never kept below
               continue;
             targets.push_back({p->pt(), p->rapidity(), p->phi(), p->pdgId()});
           }

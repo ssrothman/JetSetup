@@ -322,3 +322,13 @@ TEST_CASE("matchPacked", "[jettools]") {
   CHECK(matchPacked({{40, 0, M_PI - 0.5 * qphi, 13}}, {{40, 0, -M_PI + 0.5 * qphi, 13}})[0] == std::optional<std::size_t>(0));
   CHECK(matchPacked({{1.7e-5, 0, 0, 22}}, {{1.7e-5 + 5e-8, 0, 0, 22}})[0] == std::optional<std::size_t>(0));
 }
+
+TEST_CASE("packedPtIsZero", "[jettools]") {
+  CHECK(packedPtIsZero(0));
+  CHECK(packedPtIsZero(2.77167e-12));          // a dressing photon seen in production
+  CHECK(packedPtIsZero(std::ldexp(1.0, -26)));  // below half the smallest 16-bit subnormal
+  CHECK_FALSE(packedPtIsZero(std::ldexp(1.0, -24)));   // the smallest subnormal
+  CHECK(packedPtIsZero(0.99 * std::ldexp(1.0, -24)));   // subnormals are truncated, not rounded
+  CHECK_FALSE(packedPtIsZero(1.7e-5));
+  CHECK_FALSE(packedPtIsZero(40));
+}

@@ -1,4 +1,5 @@
 #include "SRothman/JetSetup/interface/JetTools.h"
+#include "DataFormats/Math/interface/libminifloat.h"
 
 #include <algorithm>
 #include <cmath>
@@ -226,6 +227,10 @@ namespace jetsetup {
       out.push_back(unique ? found : std::nullopt);
     }
     return out;
+  }
+
+  bool packedPtIsZero(double pt) {
+    return MiniFloatConverter::float16to32(MiniFloatConverter::float32to16(static_cast<float>(pt))) == 0;
   }
 
 }  // namespace jetsetup

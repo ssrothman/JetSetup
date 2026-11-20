@@ -108,6 +108,8 @@ namespace jetsetup {
   // 1e-7 GeV for 16-bit subnormals); std::nullopt if there is none or more than one.
   std::vector<std::optional<std::size_t>> matchPacked(const std::vector<PackedKinematics>& pool,
                                                       const std::vector<PackedKinematics>& targets);
+  // True when pack() stores pt as 0 (16-bit float rounding), which also unpacks the rapidity as 0.
+  bool packedPtIsZero(double pt);
 
   // ---- constituent selection ----
   struct ConstituentCuts {
