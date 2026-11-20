@@ -977,3 +977,27 @@ TEST_CASE("PATMETMuonShiftProducer: MET += (original - corrected) over PF muons"
                            std::make_pair(putO, std::make_unique<std::vector<pat::Muon>>(orig)),
                            std::make_pair(putC, std::make_unique<std::vector<pat::Muon>>(std::vector<pat::Muon>{corr[0]}))));
 }
+
+TEST_CASE("EventEECJetProducer: requireFlag", "[modules]") {
+  edm::test::TestProcessor::Config config{
+      kHeader +
+      "process.toTest = cms.EDProducer('EventEECJetProducer', src = cms.InputTag('cands'), absEtaMax = cms.double(2.4),"
+      " requireFlag = cms.InputTag('flag'))\nprocess.moduleToTest(process.toTest)\n"};
+  auto putC = config.produces<std::vector<reco::LeafCandidate>>("cands");
+  auto putF = config.produces<bool>("flag");
+  edm::test::TestProcessor tester(config);
+  using P4 = reco::LeafCandidate::PolarLorentzVector;
+  const std::vector<reco::LeafCandidate> cands = {reco::LeafCandidate(1, P4(10, 0.5, 0.1, 0.14), reco::Particle::Point(), 211),
+                                                  reco::LeafCandidate(0, P4(5, -0.3, 2.0, 0), reco::Particle::Point(), 22)};
+  for (const bool flag : {true, false}) {
+    auto ev = tester.test(std::make_pair(putC, std::make_unique<std::vector<reco::LeafCandidate>>(cands)),
+                          std::make_pair(putF, std::make_unique<bool>(flag)));
+    const auto& out = *ev.get<EECJetCollection>();
+    if (flag) {
+      REQUIRE(out.size() == 1);
+      CHECK(out[0].constituents.size() == 2);
+    } else {
+      CHECK(out.empty());
+    }
+  }
+}

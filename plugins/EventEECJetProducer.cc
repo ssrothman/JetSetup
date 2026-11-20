@@ -30,7 +30,7 @@
 //                               in its dressing), matched to src (packed gen particles) by pdgId and kinematics
 //                               within the MiniAOD packing precision (jetsetup::matchPacked); an unmatched or
 //                               ambiguous daughter is an error, except one whose pt packs to 0
-// No jet when nothing is kept.
+// No jet when nothing is kept, or when requireFlag is set and false.
 class EventEECJetProducer : public edm::global::EDProducer<> {
 public:
   explicit EventEECJetProducer(const edm::ParameterSet& cfg)
@@ -43,6 +43,9 @@ public:
     cuts_.absEtaMax = cfg.getParameter<double>("absEtaMax");
     cuts_.minFromPV = cfg.getParameter<int>("minFromPV");
     cuts_.recoilHemisphere = cfg.getParameter<bool>("recoilHemisphere");
+    const auto rf = cfg.getParameter<edm::InputTag>("requireFlag");
+    if (!rf.label().empty())
+      requireFlag_ = consumes(rf);
     const auto vm = cfg.getParameter<edm::InputTag>("puppiValueMap");
     if (!vm.label().empty())
       vmToken_ = consumes(vm);
@@ -76,10 +79,15 @@ public:
     desc.add<bool>("recoilHemisphere", false);
     desc.add<std::vector<edm::InputTag>>("recoilFlags", {});
     desc.add<std::vector<edm::InputTag>>("recoilObjects", {});
+    desc.add<edm::InputTag>("requireFlag", edm::InputTag(""))->setComment("bool; empty label: always");
     descriptions.addWithDefaultLabel(desc);
   }
 
   void produce(edm::StreamID, edm::Event& event, const edm::EventSetup&) const override {
+    if (requireFlag_ && !event.get(*requireFlag_)) {
+      event.emplace(put_, srothman::EECJetCollection());
+      return;
+    }
     // Candidates of src, then of each extraSrcs entry; a constituent's srcIdx is its index in this concatenation.
     std::vector<edm::Handle<edm::View<reco::Candidate>>> inputs = {event.getHandle(src_)};
     for (const auto& t : extra_)
@@ -203,6 +211,7 @@ private:
   const std::vector<int> drop_;
   jetsetup::EventParticleCuts cuts_;
   std::optional<edm::EDGetTokenT<edm::ValueMap<float>>> vmToken_;
+  std::optional<edm::EDGetTokenT<bool>> requireFlag_;
   std::vector<edm::EDGetTokenT<std::vector<edm::Ptr<reco::Candidate>>>> exclude_;
   bool byDaughters_ = false;
   std::vector<edm::EDGetTokenT<bool>> recoilFlags_;
