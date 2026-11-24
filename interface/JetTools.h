@@ -45,6 +45,11 @@ namespace jetsetup {
     double dPhiMin = 0;
     double asymmetryMax = 1;  // on |pt_jet - pt_V| / (pt_jet + pt_V)
   };
+  struct BackToBackVariables {
+    double dPhi;        // |delta phi| in [0, pi]
+    double asymmetry;   // |pt_jet - pt_V| / (pt_jet + pt_V)
+  };
+  BackToBackVariables backToBackVariables(double jetPt, double jetPhi, double objPt, double objPhi);
   // Index of the highest-pt jet with vetoed[i] false, if it passes the cuts against the object (objPt, objPhi);
   // when it fails, no lower-pt jet is tried. A jet outside `jets` with pt blockingPt would lead instead when its pt is
   // higher, and then nothing is selected (blockingPt <= 0: none). vetoed must be as long as jets
@@ -74,6 +79,13 @@ namespace jetsetup {
                     const std::vector<std::pair<double, double>>& leptons,
                     double objPt,
                     const ExtraJetCuts& c);
+  // Highest pt among the `extra` jets that extraJetVeto would consider (same pt, eta, dRJet and dRLepton cuts; alphaMax is
+  // ignored); 0 if there is none. extraJetVeto is true exactly when this is > 0 and >= alphaMax * objPt.
+  double leadingExtraJetPt(const std::vector<Kinematics>& extra,
+                           double jetEta,
+                           double jetPhi,
+                           const std::vector<std::pair<double, double>>& leptons,
+                           const ExtraJetCuts& c);
   // Highest pt among the jets without constituents (MiniAOD jets whose daughters were dropped) that pass the pt, eta
   // and ID cuts of c (not minConstituents) and lie at dR >= vetoDR from every (eta, phi) of vetoEtaPhi; 0 if none.
   double leadingEmptyJetPt(const srothman::EECJetCollection& jets,

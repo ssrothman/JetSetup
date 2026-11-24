@@ -184,6 +184,28 @@ TEST_CASE("extraJetVeto: pt, eta, overlap with the selected jet and the leptons,
   CHECK_FALSE(extraJetVeto({}, 0.0, 0.0, lep, 400, ExtraJetCuts{0, 20, 2.4, 1.2, 0.4}));
 }
 
+TEST_CASE("backToBackVariables and leadingExtraJetPt agree with the selection and the veto", "[jettools][b2b]") {
+  const auto v = backToBackVariables(260, -3.0, 480, 3.0);
+  CHECK(v.dPhi == Approx(2 * M_PI - 6.0));  // across the -pi/pi boundary
+  CHECK(v.asymmetry == Approx(220.0 / 740.0));
+  CHECK(backToBackVariables(480, 0.0, 260, 3.1).dPhi == Approx(3.1));
+
+  ExtraJetCuts c{0.3, 20, 2.4, 1.2, 0.4};
+  const std::vector<std::pair<double, double>> lep{{1.0, 2.0}};
+  // 130 passes; 300 is within 1.2 of the jet, 500 within 0.4 of the lepton, 600 has |eta| 2.4, 20 is not above ptMin.
+  const std::vector<Kinematics> extra{{130, 0.0, 3.0}, {300, 0.0, 1.0}, {500, 1.0, 2.2}, {600, 2.4, 3.0}, {20, 0.0, -3.0}, {90, 0.0, -3.0}};
+  CHECK(leadingExtraJetPt(extra, 0.0, 0.0, lep, c) == 130);
+  CHECK(leadingExtraJetPt({}, 0.0, 0.0, lep, c) == 0);
+  CHECK(leadingExtraJetPt({{20, 0.0, 3.0}}, 0.0, 0.0, lep, c) == 0);
+  // The veto at alphaMax is lead > 0 && lead >= alphaMax * objPt, for any alphaMax >= 0.
+  for (double alphaMax : {0.0, 0.2, 0.325, 0.33, 1.0})
+    for (const auto& list : {extra, std::vector<Kinematics>{}}) {
+      c.alphaMax = alphaMax;
+      const double lead = leadingExtraJetPt(list, 0.0, 0.0, lep, c);
+      CHECK(extraJetVeto(list, 0.0, 0.0, lep, 400, c) == (lead > 0 && lead >= alphaMax * 400));
+    }
+}
+
 TEST_CASE("selectBackToBack: a higher-pt blocking jet prevents the selection", "[jettools][b2b]") {
   EECJet j;
   j.pt = 450;

@@ -230,7 +230,7 @@ def _eventJets(process, label, spec, channels, writeConstituents, task):
 
 
 def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False, task=None, backToBack=None,
-              eventChannels=None):
+              eventChannels=None, b2bVariables=None):
     """Adds the nominal chain and, in MC, one chain per spec['variations'] entry; returns
     {variationName: final label}, '' = nominal.
 
@@ -248,6 +248,9 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
     table only.
     backToBack {channel: {flag, objects, dPhiMin, asymmetryMax}}: only the jets selected by these channels'
     BackToBackSelector (labels backToBackFlag(label, channel)) are kept, tabled and returned (nominal chain only).
+    b2bVariables {channel: {flag, objects, extraJets: {src, ptMin, absEtaMax, dRJet, dRLepton}}}: no selection; the nominal
+    table gets dPhi<channel>, asym<channel> and alpha<channel> columns (EECJetBackToBackVariableTableProducer) for every
+    jet; needs the channel's cleaning objects in vetoSrcs.
     """
     if spec['level'] not in ('reco', 'gen') or spec['mode'] not in ('pat', 'recluster', 'event'):
         raise ValueError('%s: level must be reco|gen and mode pat|recluster|event' % label)
@@ -264,6 +267,9 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
         raise ValueError('%s: reco MiniAOD jets in MC need a jerc block' % label)
     if backToBack and variations:
         raise ValueError('%s: back-to-back selection with jet variations is not implemented' % label)
+    missing = sorted(set(b2bVariables or {}) - set(vetoSrcs or {}))
+    if missing:
+        raise ValueError('%s: back-to-back variables for %s need jet cleaning (veto sources)' % (label, missing))
 
     if spec['table'].get('extraVariables') and not (spec['level'] == 'reco' and spec['mode'] == 'pat'):
         raise ValueError('%s: table extraVariables need reco MiniAOD (pat) jets' % label)
@@ -301,6 +307,16 @@ def setupJets(process, label, spec, isMC, vetoSrcs=None, writeConstituents=False
                  cms.EDProducer('EECJetOverlapProducer', src=cms.InputTag(out), channels=cms.vstring(*vetoes),
                                 vetoSrcs=cms.VInputTag(*vetoes.values()), vetoDR=cms.double(spec['cleaningDR']),
                                 name=cms.string(spec['table']['name'] + name)))
+        for ch, b in (b2bVariables or {}).items() if name == '' else ():
+            _add(process, task, out + 'B2BVariables' + ch + 'Table',
+                 cms.EDProducer('EECJetBackToBackVariableTableProducer', src=cms.InputTag(out),
+                                objects=cms.InputTag(b['objects']), flag=cms.InputTag(b['flag']),
+                                extraJets=cms.InputTag(b['extraJets']['src']), vetoObjects=cms.InputTag(vetoes[ch]),
+                                extraJetPtMin=cms.double(b['extraJets']['ptMin']),
+                                extraJetAbsEtaMax=cms.double(b['extraJets']['absEtaMax']),
+                                extraJetDRJet=cms.double(b['extraJets']['dRJet']),
+                                extraJetDRLepton=cms.double(b['extraJets']['dRLepton']),
+                                name=cms.string(spec['table']['name']), channel=cms.string(ch)))
         axisNames = [d['name'] for d in spec['axes']['definitions']] if name == '' and 'axes' in spec else []
         _add(process, task, out + 'Table',
              cms.EDProducer('EECJetTableProducer', src=cms.InputTag(out), name=cms.string(spec['table']['name'] + name),

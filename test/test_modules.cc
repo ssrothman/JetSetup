@@ -597,6 +597,52 @@ TEST_CASE("BackToBackSelector: extra-jet veto on a separate (AK4) collection", "
   CHECK(runOnlyJet0(130, 0.0, -1.5) == (alpha < 0));
 }
 
+TEST_CASE("EECJetBackToBackVariableTableProducer: dPhi, asymmetry and alpha for every jet", "[modules][b2b]") {
+  edm::test::TestProcessor::Config config{
+      kHeader +
+      "process.toTest = cms.EDProducer('EECJetBackToBackVariableTableProducer', src = cms.InputTag('jets'), objects = "
+      "cms.InputTag('objects'), flag = cms.InputTag('flag'), extraJets = cms.InputTag('ak4'), vetoObjects = "
+      "cms.InputTag('leptons'), name = cms.string('RecoJet'), channel = cms.string('Zmumu'))\n"
+      "process.moduleToTest(process.toTest)\n"};
+  auto putJ = config.produces<EECJetCollection>("jets");
+  auto putO = config.produces<std::vector<reco::LeafCandidate>>("objects");
+  auto putF = config.produces<bool>("flag");
+  auto putA = config.produces<std::vector<reco::LeafCandidate>>("ak4");
+  auto putL = config.produces<std::vector<reco::LeafCandidate>>("leptons");
+  edm::test::TestProcessor tester(config);
+  // jets(): (pt 450, eta 0.3, phi 0.2), ...; object pt 400 at phi -2.9; one AK4 jet of pt 130 at (-1.9, 2.0), 0.8 from jet 1 (ignored there) and far from the others.
+  std::vector<reco::LeafCandidate> objs(2), ak4(1), leptons;
+  objs[0].setP4(reco::LeafCandidate::PolarLorentzVector(100, 0.0, 0.2, 0));
+  objs[1].setP4(reco::LeafCandidate::PolarLorentzVector(400, 0.0, -2.9, 91));
+  ak4[0].setP4(reco::LeafCandidate::PolarLorentzVector(130, -1.9, 2.0, 5));
+  auto run = [&](bool flag, std::vector<reco::LeafCandidate> o) {
+    return tester.test(std::make_pair(putJ, std::make_unique<EECJetCollection>(jets())),
+                       std::make_pair(putO, std::make_unique<std::vector<reco::LeafCandidate>>(o)),
+                       std::make_pair(putF, std::make_unique<bool>(flag)),
+                       std::make_pair(putA, std::make_unique<std::vector<reco::LeafCandidate>>(ak4)),
+                       std::make_pair(putL, std::make_unique<std::vector<reco::LeafCandidate>>(leptons)));
+  };
+  const auto j = jets();
+  auto ev = run(true, objs);
+  const auto& t = *ev.get<nanoaod::FlatTable>();
+  REQUIRE(t.nRows() == j.size());
+  CHECK(t.extension());
+  for (unsigned r = 0; r < j.size(); ++r) {
+    CHECK(col(t, "dPhiZmumu", r) == Approx(std::abs(std::remainder(j[r].phi + 2.9, 2 * M_PI))));
+    CHECK(col(t, "asymZmumu", r) == Approx(std::abs(j[r].pt - 400) / (j[r].pt + 400)));
+  }
+  CHECK(col(t, "alphaZmumu", 0) == Approx(130.0 / 400));
+  CHECK(col(t, "alphaZmumu", 1) == 0);
+  CHECK(col(t, "alphaZmumu", 2) == Approx(130.0 / 400));
+  for (bool flag : {false, true}) {
+    auto e2 = run(flag, flag ? std::vector<reco::LeafCandidate>{} : objs);
+    const auto& t2 = *e2.get<nanoaod::FlatTable>();
+    for (unsigned r = 0; r < j.size(); ++r)
+      for (auto n : {"dPhiZmumu", "asymZmumu", "alphaZmumu"})
+        CHECK(std::isnan(col(t2, n, r)));  // flag false, or no object
+  }
+}
+
 TEST_CASE("BackToBackSelector: a leading jet without constituents blocks the selection", "[modules][b2b]") {
   edm::test::TestProcessor::Config config{
       kHeader +

@@ -76,11 +76,30 @@ namespace jetsetup {
       return lead;
     }
     const auto& j = jets[*lead];
-    const double dPhi = std::abs(std::remainder(j.phi - objPhi, 2 * M_PI));
-    const double asymmetry = std::abs(j.pt - objPt) / (j.pt + objPt);
-    if (dPhi <= c.dPhiMin || asymmetry >= c.asymmetryMax)
+    const auto v = backToBackVariables(j.pt, j.phi, objPt, objPhi);
+    if (v.dPhi <= c.dPhiMin || v.asymmetry >= c.asymmetryMax)
       lead.reset();
     return lead;
+  }
+
+  BackToBackVariables backToBackVariables(double jetPt, double jetPhi, double objPt, double objPhi) {
+    return {std::abs(std::remainder(jetPhi - objPhi, 2 * M_PI)), std::abs(jetPt - objPt) / (jetPt + objPt)};
+  }
+
+  double leadingExtraJetPt(const std::vector<Kinematics>& extra,
+                           double jetEta,
+                           double jetPhi,
+                           const std::vector<std::pair<double, double>>& leptons,
+                           const ExtraJetCuts& c) {
+    double best = 0;
+    for (const auto& e : extra) {
+      if (e.pt <= c.ptMin || std::abs(e.eta) >= c.absEtaMax || e.pt <= best || deltaR(e.eta, e.phi, jetEta, jetPhi) < c.dRJet)
+        continue;
+      if (std::none_of(leptons.begin(), leptons.end(),
+                       [&](const auto& l) { return deltaR(e.eta, e.phi, l.first, l.second) < c.dRLepton; }))
+        best = e.pt;
+    }
+    return best;
   }
 
   bool extraJetVeto(const std::vector<Kinematics>& extra,
