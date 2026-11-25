@@ -29,7 +29,7 @@
 //   excludeBy daughters         the objects' daughters (Rivet dressed leptons: the bare lepton and the photons used
 //                               in its dressing), matched to src (packed gen particles) by pdgId and kinematics
 //                               within the MiniAOD packing precision (jetsetup::matchPacked); an unmatched or
-//                               ambiguous daughter is an error, except one whose pt packs to 0
+//                               unmatched daughter is an error, except one whose pt packs to 0
 // No jet when nothing is kept, or when requireFlag is set and false.
 class EventEECJetProducer : public edm::global::EDProducer<> {
 public:

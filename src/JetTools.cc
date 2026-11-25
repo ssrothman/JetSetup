@@ -230,20 +230,28 @@ namespace jetsetup {
     constexpr double int16Max = 32767;
     const double yTol = 1.5 * 6.0 / int16Max, phiTol = 1.5 * 3.2 / int16Max;
     std::vector<std::optional<std::size_t>> out;
+    std::vector<bool> claimed(pool.size(), false);
     for (const auto& t : targets) {
       const double ptTol = std::max(1.5 * std::ldexp(1.0, -10) * t.pt, 1e-7);
       std::optional<std::size_t> found;
-      bool unique = true;
+      double best = 0;
       for (std::size_t i = 0; i < pool.size(); ++i) {
         const auto& p = pool[i];
-        if (p.pdgId == t.pdgId && std::abs(p.pt - t.pt) < ptTol && std::abs(p.y - t.y) < yTol &&
-            std::abs(std::remainder(p.phi - t.phi, 2 * M_PI)) < phiTol) {
-          if (found)
-            unique = false;
+        if (claimed[i] || p.pdgId != t.pdgId)
+          continue;
+        const double dpt = std::abs(p.pt - t.pt) / ptTol, dy = std::abs(p.y - t.y) / yTol,
+                     dphi = std::abs(std::remainder(p.phi - t.phi, 2 * M_PI)) / phiTol;
+        if (!(dpt < 1 && dy < 1 && dphi < 1))
+          continue;
+        const double d = dpt * dpt + dy * dy + dphi * dphi;
+        if (!found || d < best) {
           found = i;
+          best = d;
         }
       }
-      out.push_back(unique ? found : std::nullopt);
+      if (found)
+        claimed[*found] = true;
+      out.push_back(found);
     }
     return out;
   }

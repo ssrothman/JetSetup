@@ -333,13 +333,22 @@ TEST_CASE("matchPacked", "[jettools]") {
   CHECK(m[0] == std::optional<std::size_t>(0));
   CHECK(m[1] == std::optional<std::size_t>(1));   // pdgId separates the photon from the electron
   CHECK_FALSE(m[2]);                              // no pdgId -11
-  CHECK_FALSE(m[3]);                              // ambiguous
+  CHECK(m[3] == std::optional<std::size_t>(3));   // two identical entries: the first
   // two quanta off in any one of pt, y, phi: no match
   const std::vector<PackedKinematics> one = {{40, 1.0, 0.5, 13}};
   for (const PackedKinematics t : {PackedKinematics{40 * (1 + 2 * qpt), 1.0, 0.5, 13},
                                    PackedKinematics{40, 1.0 + 2 * qy, 0.5, 13},
                                    PackedKinematics{40, 1.0, 0.5 + 2 * qphi, 13}})
     CHECK_FALSE(matchPacked(one, {t})[0]);
+  // two entries within tolerance: the nearer one
+  const std::vector<PackedKinematics> near = {{17.8281, -0.2, 1.0, 22}, {17.8438, -0.2, 1.0, 22}};
+  CHECK(matchPacked(near, {{17.848, -0.2, 1.0, 22}})[0] == std::optional<std::size_t>(1));
+  CHECK(matchPacked(near, {{17.8281 - 0.002, -0.2, 1.0, 22}})[0] == std::optional<std::size_t>(0));
+  // identical targets take identical pool entries in turn; a third finds none
+  const auto twin = matchPacked(pool, {{2, -1.0, 3.0, 22}, {2, -1.0, 3.0, 22}, {2, -1.0, 3.0, 22}});
+  CHECK(twin[0] == std::optional<std::size_t>(3));
+  CHECK(twin[1] == std::optional<std::size_t>(4));
+  CHECK_FALSE(twin[2]);
   // phi across the wrap; a 16-bit subnormal pt
   CHECK(matchPacked({{40, 0, M_PI - 0.5 * qphi, 13}}, {{40, 0, -M_PI + 0.5 * qphi, 13}})[0] == std::optional<std::size_t>(0));
   CHECK(matchPacked({{1.7e-5, 0, 0, 22}}, {{1.7e-5 + 5e-8, 0, 0, 22}})[0] == std::optional<std::size_t>(0));

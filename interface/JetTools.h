@@ -117,7 +117,8 @@ namespace jetsetup {
   // pat::PackedGenParticle::pack stores pt as a 16-bit float and the rapidity and phi as int16 (y / 6, phi / 3.2 of
   // the int16 range), so the same particle can differ by about one quantum between collections. A target matches the
   // pool entry with the same pdgId whose pt, y and phi agree within 1.5 quanta (pt: 1.5 * 2^-10 relative, at least
-  // 1e-7 GeV for 16-bit subnormals); std::nullopt if there is none or more than one.
+  // 1e-7 GeV for 16-bit subnormals); of several such entries not yet taken by an earlier target the nearest (summed squares of the offsets in
+  // those tolerances; the first of equals) is taken; std::nullopt if there is none.
   std::vector<std::optional<std::size_t>> matchPacked(const std::vector<PackedKinematics>& pool,
                                                       const std::vector<PackedKinematics>& targets);
   // True when pack() stores pt as 0 (16-bit float rounding), which also unpacks the rapidity as 0.
