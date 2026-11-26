@@ -1,9 +1,11 @@
 #include "DataFormats/Candidate/interface/Candidate.h"
 #include "DataFormats/Common/interface/View.h"
 #include "DataFormats/PatCandidates/interface/Electron.h"
+#include "DataFormats/PatCandidates/interface/GenericParticle.h"
 #include "DataFormats/PatCandidates/interface/PackedCandidate.h"
 #include "FWCore/Framework/interface/Event.h"
 #include "FWCore/Framework/interface/MakerMacros.h"
+#include "FWCore/MessageLogger/interface/MessageLogger.h"
 #include "FWCore/Framework/interface/global/EDProducer.h"
 #include "FWCore/ParameterSet/interface/ConfigurationDescriptions.h"
 #include "FWCore/ParameterSet/interface/ParameterSetDescription.h"
@@ -22,10 +24,13 @@
 // that concatenation) passing jetsetup::selectEventParticles (|eta|,
 // PV association of charged candidates, optional recoil hemisphere of the first passing channel's boson), scaled by
 // their PUPPI weights if asked, without the particles of the excluded objects (excludePtrs). Those are found exactly:
-//   excludeBy sourceCandidates  the objects' sourceCandidatePtrs that point into the inputs (pat leptons -> packed PF
-//                               candidates), and for pat electrons the candidate uniquely matching the electron's
-//                               closest CTF track (charge, pt, eta, phi within the packing precision; e.g. in
-//                               lostTracks); pointers into other products are ignored
+//   excludeBy sourceCandidates  the objects' sourceCandidatePtrs, followed through other products until they point into
+//                               the inputs (dressed lepton -> its daughters, the pat lepton -> packed PF candidates);
+//                               a pat::GenericParticle on the way (the LeptonFSRProducer photon, a copy of a packed
+//                               candidate without a pointer) is matched in src as the daughters below; for pat
+//                               electrons also the candidate uniquely matching the closest CTF track (charge, pt, eta,
+//                               phi within the packing precision; e.g. in lostTracks). An object from which nothing
+//                               is excluded is reported (LogWarning), not an error: a non-PF muon has no candidate
 //   excludeBy daughters         the objects' daughters (Rivet dressed leptons: the bare lepton and the photons used
 //                               in its dressing), matched to src (packed gen particles) by pdgId and kinematics
 //                               within the MiniAOD packing precision (jetsetup::matchPacked); an unmatched or
@@ -115,19 +120,9 @@ public:
               continue;
             targets.push_back({p->pt(), p->rapidity(), p->phi(), p->pdgId()});
           }
-        } else {
-          for (std::size_t k = 0; k < o->numberOfSourceCandidatePtrs(); ++k) {
-            const auto s = o->sourceCandidatePtr(k);
-            for (std::size_t h = 0; h < inputs.size() && s.isNonnull(); ++h)
-              if (s.id() == inputs[h].id())
-                excludedSrc[offset[h] + s.key()] = true;
-          }
-          // A PF electron is built on its GSF track; its general (CTF) track can be stored separately (lostTracks).
-          if (const auto* el = dynamic_cast<const pat::Electron*>(o.get())) {
-            const auto t = el->closestCtfTrackRef();
-            if (t.isNonnull() && t.isAvailable())
-              ctfTargets.push_back({t->pt(), t->eta(), t->phi(), t->charge()});
-          }
+        } else if (excludeSources(*o, inputs, offset, excludedSrc, targets, ctfTargets, 0) == 0) {
+          edm::LogWarning("EventEECJetProducer") << "nothing excluded for object pdgId " << o->pdgId() << ", pt " << o->pt()
+                                                 << ", eta " << o->eta() << ", phi " << o->phi();
         }
       }
     if (!ctfTargets.empty()) {
@@ -149,7 +144,7 @@ public:
         if (!m[t]) {
           const auto& x = targets[t];
           throw cms::Exception("EventEECJetProducer")
-              << "excluded daughter (pdgId " << x.pdgId << ", pt " << x.pt << ", y " << x.y << ", phi " << x.phi
+              << "excluded daughter or FSR photon (pdgId " << x.pdgId << ", pt " << x.pt << ", y " << x.y << ", phi " << x.phi
               << ") has no unique match in src within the packing precision";
         }
         excludedSrc[*m[t]] = true;
@@ -204,6 +199,47 @@ public:
   }
 
 private:
+  static constexpr int kMaxDepth = 4;
+
+  // Number of candidates and kinematic targets found for c (see the class comment).
+  static std::size_t excludeSources(const reco::Candidate& c,
+                                    const std::vector<edm::Handle<edm::View<reco::Candidate>>>& inputs,
+                                    const std::vector<std::size_t>& offset,
+                                    std::vector<bool>& excludedSrc,
+                                    std::vector<jetsetup::PackedKinematics>& targets,
+                                    std::vector<jetsetup::PackedKinematics>& ctfTargets,
+                                    int depth) {
+    if (depth > kMaxDepth)
+      throw cms::Exception("EventEECJetProducer") << "sourceCandidatePtr chain deeper than " << kMaxDepth;
+    if (dynamic_cast<const pat::GenericParticle*>(&c)) {
+      targets.push_back({c.pt(), c.rapidity(), c.phi(), c.pdgId()});
+      return 1;
+    }
+    std::size_t n = 0;
+    // A PF electron is built on its GSF track; its general (CTF) track can be stored separately (lostTracks).
+    if (const auto* el = dynamic_cast<const pat::Electron*>(&c)) {
+      const auto t = el->closestCtfTrackRef();
+      if (t.isNonnull() && t.isAvailable())
+        ctfTargets.push_back({t->pt(), t->eta(), t->phi(), t->charge()});
+    }
+    for (std::size_t k = 0; k < c.numberOfSourceCandidatePtrs(); ++k) {
+      const auto s = c.sourceCandidatePtr(k);
+      if (s.isNull())
+        continue;
+      bool inInput = false;
+      for (std::size_t h = 0; h < inputs.size(); ++h)
+        if (s.id() == inputs[h].id()) {
+          excludedSrc[offset[h] + s.key()] = true;
+          inInput = true;
+          ++n;
+        }
+      // e.g. a pat::Muon's pointer to the AOD muon, which MiniAOD does not keep
+      if (!inInput && s.isAvailable())
+        n += excludeSources(*s, inputs, offset, excludedSrc, targets, ctfTargets, depth + 1);
+    }
+    return n;
+  }
+
   const edm::EDGetTokenT<edm::View<reco::Candidate>> src_;
   const std::vector<edm::EDGetTokenT<edm::View<reco::Candidate>>> extra_;
   const edm::EDPutTokenT<srothman::EECJetCollection> put_;
