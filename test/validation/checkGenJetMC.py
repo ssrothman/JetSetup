@@ -8,7 +8,6 @@ must then fail.
 """
 import sys
 
-import awkward as ak
 import numpy as np
 import uproot
 

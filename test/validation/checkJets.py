@@ -17,7 +17,7 @@ def report(name, cond, detail):
 
 def sums(prefix):
     c = prefix + 'Constituents_'
-    pt, phi, eta, ij = a[c + 'pt'], a[c + 'phi'], a[c + 'eta'], a[c + 'iJet']
+    pt, phi, ij = a[c + 'pt'], a[c + 'phi'], a[c + 'iJet']
     out = []
     for ev in range(len(pt)):
         n = len(a[prefix + '_pt'][ev])

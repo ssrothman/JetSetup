@@ -8,7 +8,6 @@ Usage: python3 checkJetVetoMap.py config.yaml miniaod.root nano.root [--isData] 
 import sys
 
 import correctionlib
-import numpy as np
 import uproot
 import yaml
 from DataFormats.FWLite import Events, Handle
