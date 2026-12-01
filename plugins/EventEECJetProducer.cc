@@ -28,13 +28,13 @@
 //                               the inputs (dressed lepton -> its daughters, the pat lepton -> packed PF candidates);
 //                               a pat::GenericParticle on the way (the LeptonFSRProducer photon, a copy of a packed
 //                               candidate without a pointer) is matched in src as the daughters below; for pat
-//                               electrons also the candidate uniquely matching the closest CTF track (charge, pt, eta,
-//                               phi within the packing precision; e.g. in lostTracks). An object from which nothing
+//                               electrons also the candidate closest to the electron's closest CTF track (charge, pt,
+//                               eta, phi within the packing precision; e.g. in lostTracks). An object from which nothing
 //                               is excluded is reported (LogWarning), not an error: a non-PF muon has no candidate
 //   excludeBy daughters         the objects' daughters (Rivet dressed leptons: the bare lepton and the photons used
 //                               in its dressing), matched to src (packed gen particles) by pdgId and kinematics
-//                               within the MiniAOD packing precision (jetsetup::matchPacked); an unmatched or
-//                               unmatched daughter is an error, except one whose pt packs to 0
+//                               within the MiniAOD packing precision (jetsetup::matchPacked); a daughter without a
+//                               match is an error, except one whose pt packs to 0
 // No jet when nothing is kept, or when requireFlag is set and false.
 class EventEECJetProducer : public edm::global::EDProducer<> {
 public:
@@ -126,7 +126,7 @@ public:
         }
       }
     if (!ctfTargets.empty()) {
-      // matched by charge (in the id slot) and pt, eta, phi within the packing precision; no unique match: kept
+      // matched by charge (in the id slot) and pt, eta, phi within the packing precision; no match: kept
       std::vector<jetsetup::PackedKinematics> pool;
       for (const auto& h : inputs)
         for (const auto& c : *h)
